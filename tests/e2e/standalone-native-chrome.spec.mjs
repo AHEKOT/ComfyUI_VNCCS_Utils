@@ -83,6 +83,7 @@ for (const location of ["left", "right"]) {
             }
             _button(text, cls, callback) { const b=document.createElement('button'); b.textContent=text; b.className=cls; b.onclick=callback; return b; }
             resize() { this.resizeCount++; this.canvas.height=this.canvas.parentElement.clientHeight; } requestRender() {} setStatus() {} dispose() {}
+            async flushStateUpload() { return true; }
             undo() { this.undoCount++; } redo() {} buildSerializedState() { return { layers:[] }; }
           }
           window.handle=registerUniCanvasStandaloneSidebarTab(Widget);

@@ -155,6 +155,13 @@ const STYLES = `
 .vnccs-uc-preview-stage { position:absolute; inset:0; width:100%; height:100%; display:block; pointer-events:none; z-index:4; }
 .vnccs-uc-hud { position:absolute; left:10px; top:10px; zoom:var(--vnccs-uc-ui-scale); display:flex; gap:6px; align-items:center; pointer-events:none; }
 .vnccs-uc-chip { background:rgba(10,10,15,.72); border:1px solid var(--uc-border); border-radius:8px; padding:5px 8px; color:var(--uc-muted); }
+.vnccs-uc-bbox-size { pointer-events:auto; }
+.vnccs-uc-bbox-size:has(input:enabled) { cursor:text; }
+.vnccs-uc-bbox-axis { position:relative; }
+.vnccs-uc-bbox-axis > input { position:absolute; inset:0; width:100%; height:100%; margin:0; padding:0; border:0; background:transparent; color:inherit; font:inherit; opacity:0; pointer-events:auto; }
+.vnccs-uc-bbox-axis > input:disabled { pointer-events:none; }
+.vnccs-uc-bbox-axis:focus-within > span { visibility:hidden; }
+.vnccs-uc-bbox-axis > input:focus { opacity:1; outline:1px solid var(--uc-accent); outline-offset:1px; }
 .vnccs-uc-generation-progress { grid-column:2; grid-row:2; position:relative; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; align-items:center; padding:7px 12px 9px; background:rgba(10,10,15,.9); border-bottom:1px solid rgba(255,143,163,.24); box-sizing:border-box; pointer-events:none; min-width:0; visibility:hidden; opacity:0; transition:opacity .16s ease; }
 .vnccs-uc-generation-progress.visible { visibility:visible; opacity:1; }
 .vnccs-uc-progress-label { color:var(--uc-text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:700; }
@@ -1008,7 +1015,6 @@ class UniCanvasWidget {
     this.layers = [];
     this.panorama = null;
     this.activeLayerId = null;
-    this.lastHudHTML = "";
     this.tool = "move";
     this.view = { x: 0, y: 0, scale: 1 };
     this.origin = { x: -512, y: -512 };
@@ -1694,11 +1700,11 @@ class UniCanvasWidget {
   }
 
   get historyGestureActive() {
-    return Boolean(this.panoramaOrbit?.gesture) || (this.isPointerDown && !["pan", "zoom-drag", "idle"].includes(this.pointerMode));
+    return Boolean(this.bboxSizeEdit || this.panoramaOrbit?.gesture) || (this.isPointerDown && !["pan", "zoom-drag", "idle"].includes(this.pointerMode));
   }
 
   get generationEditSelector() {
-    return '.vnccs-uc-layers-section, [data-transform-action], [data-control^="transform-"], .vnccs-uc-pose-root, .vnccs-uc-panorama-controls, .vnccs-uc-sam-panel, .vnccs-uc-layer-menu, [data-tool="pose"], [data-enhance], [data-preset-download], [data-turbo-download]';
+    return '.vnccs-uc-layers-section, [data-transform-action], [data-control^="transform-"], .vnccs-uc-pose-root, .vnccs-uc-panorama-controls, .vnccs-uc-sam-panel, .vnccs-uc-layer-menu, [data-tool="pose"], [data-enhance], [data-preset-download], [data-turbo-download], [data-bbox-dimension]';
   }
 
   isInteractionBlocked(event) {
@@ -2564,7 +2570,7 @@ class UniCanvasWidget {
     this.canvas.addEventListener("pointercancel", (e) => this.onPointerUp(e), { signal: eventSignal });
     this._flushStateBeforeUnload = (event) => {
       let unsaved = Boolean(this.pendingStateUpload || this.stateUploadsPending || this.settingsSyncTimer || this.fullSyncTimer
-        || this._pendingStateCacheId || this._stateSaveFailed || this.isPointerDown || this.transformDraft || this.poseEditor?.isGestureActive?.());
+        || this._pendingStateCacheId || this._stateSaveFailed || this.isPointerDown || this.bboxSizeEdit || this.transformDraft || this.poseEditor?.isGestureActive?.());
       if (unsaved && this._protectedStateJSON && !this._isRestoring && !this._stateRestoreFailed) {
         try {
           const state = this.buildSerializedState(true);
@@ -3210,7 +3216,7 @@ class UniCanvasWidget {
     // generic Steps row is hidden for every family that owns one.
     const editStepsHints = {
       flux_klein: "Guided edit - the working area is re-sampled under the prompt and denoise settings; Edit model references condition the result. Steps control the sampling depth.",
-      qwen_image21: "Reference edit at full denoise. Connected images are <image1>, <image2>, ...; the working area comes first when Use Layers is enabled and an image is present.",
+      qwen_image21: "Inpaint references start at <image1>. Use Layers adds the clean working area after the uploads in Inpaint, and first in reference edits.",
       krea2_edit: "Identity edit - the working area is the background (image 1); one Edit model reference is the character to put into it (image 2). Krea2 takes at most these two pictures.",
     };
     const editStepsPanel = this.container.querySelector("[data-edit-steps-panel]");
@@ -3696,31 +3702,36 @@ class UniCanvasWidget {
   }
 
   updateDenoiseControlInput(target) {
+    if (this.getModelBase() === "qwen_image21") return;
     const key = this.getDenoiseControlSetting();
     this.settings[key] = Math.max(0, Math.min(this.getDenoiseControlMax(), this.parseNumericInput(target, this.settings[key])));
     this.syncDenoiseControls(target);
   }
 
   syncDenoiseControls(source = null) {
+    const qwen = this.getModelBase() === "qwen_image21";
+    if (this.denoiseControl) this.denoiseControl.hidden = qwen;
+    if (qwen) return;
     const key = this.getDenoiseControlSetting();
-    const fullDenoise = this.getModelBase() === "qwen_image21";
     const likeness = key === "krea2_likeness";
-    const fallback = likeness ? 4 : key === "fun_controlnet_strength" || key === "anima_lllite_strength" ? 1 : 0.65;
+    const controlNet = key === "fun_controlnet_strength" || key === "anima_lllite_strength";
+    const fallback = likeness ? 4 : controlNet ? 1 : 0.65;
     const max = this.getDenoiseControlMax();
-    const value = fullDenoise ? 1 : Math.max(0, Math.min(max, Number(this.settings[key] ?? fallback) || 0));
+    const value = Math.max(0, Math.min(max, Number(this.settings[key] ?? fallback) || 0));
     this.settings[key] = value;
     const label = this.denoiseControl?.querySelector("[data-denoise-label]");
-    if (label) label.textContent = likeness ? "Likeness" : key === "fun_controlnet_strength" || key === "anima_lllite_strength" ? "ControlNet strength" : "Denoise";
+    if (label) label.textContent = likeness ? "Likeness" : controlNet ? "ControlNet strength" : "Denoise";
     this.denoiseControl?.querySelectorAll('[data-setting="denoise"]').forEach((el) => {
       if (!(el instanceof HTMLInputElement)) return;
+      el.min = "0";
       el.max = String(max);
       el.step = likeness ? "0.1" : "0.01";
-      el.disabled = fullDenoise;
+      el.disabled = false;
       el.setAttribute("aria-label", label?.textContent || "Denoise");
-      el.title = fullDenoise ? "Qwen Edit 2.1 generates from an empty latent at full denoise. Use Layers controls the canvas reference." : likeness
+      el.title = likeness
         ? "Reference likeness: 1 = baseline, 4 = recommended. Higher values preserve appearance more strongly; lower values allow larger edits."
         : label?.textContent || "Denoise";
-      if (el !== source || fullDenoise) el.value = this.formatSettingNumber(value, 2);
+      if (el !== source) el.value = this.formatSettingNumber(value, 2);
     });
   }
 
@@ -3880,14 +3891,102 @@ class UniCanvasWidget {
 
   updateHud() {
     if (!this.hud) return;
+    if (!this.hudChips) this.initHud();
     const inferenceSize = this.getInferenceSize();
     this.updateInferenceSizeLabels(inferenceSize);
     this.updateZoomResetButton();
-    const hudHTML = `<span class="vnccs-uc-chip">${this.tool}</span><span class="vnccs-uc-chip">${Math.round(this.view.scale * 100)}%</span><span class="vnccs-uc-chip">${this.bbox.width}×${this.bbox.height}</span><span class="vnccs-uc-chip">infer ${inferenceSize.width}×${inferenceSize.height}</span>`;
-    if (hudHTML !== this.lastHudHTML) {
-      this.lastHudHTML = hudHTML;
-      this.hud.innerHTML = hudHTML;
+    const { tool, zoom, inference, dimensions } = this.hudChips;
+    const labels = [[tool, this.tool], [zoom, `${Math.round(this.view.scale * 100)}%`],
+      [inference, `infer ${inferenceSize.width}×${inferenceSize.height}`]];
+    for (const [label, text] of labels) {
+      if (label.textContent !== text) label.textContent = text;
     }
+    const disabled = !this.canEditBboxSize();
+    for (const input of dimensions) {
+      const text = String(this.bbox[input.dataset.bboxDimension]);
+      if (input.previousElementSibling.textContent !== text) input.previousElementSibling.textContent = text;
+      if (this.bboxSizeEdit?.input !== input && input.value !== text) input.value = text;
+      if (input.disabled !== disabled) input.disabled = disabled;
+    }
+  }
+
+  initHud() {
+    const axis = (key) => `<span class="vnccs-uc-bbox-axis"><span aria-hidden="true"></span><input type="text" inputmode="numeric" spellcheck="false" data-bbox-dimension="${key}" aria-label="Generation box ${key}" title="Generation box ${key} in pixels"></span>`;
+    this.hud.innerHTML = `<span class="vnccs-uc-chip"></span><span class="vnccs-uc-chip"></span><span class="vnccs-uc-chip vnccs-uc-bbox-size">${axis("width")}×${axis("height")}</span><span class="vnccs-uc-chip"></span>`;
+    const [tool, zoom, size, inference] = this.hud.children;
+    const dimensions = size.querySelectorAll("[data-bbox-dimension]");
+    this.hudChips = { tool, zoom, inference, dimensions };
+    size.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || !this.canEditBboxSize()) return;
+      let input = event.target.closest(".vnccs-uc-bbox-axis")?.querySelector("input");
+      if (!input) {
+        const [width, height] = dimensions;
+        const split = (width.getBoundingClientRect().right + height.getBoundingClientRect().left) / 2;
+        input = event.clientX < split ? width : height;
+      }
+      if (input === event.target && input === input.ownerDocument.activeElement) return;
+      event.preventDefault();
+      input.focus({ preventScroll: true });
+    });
+    for (const input of dimensions) {
+      input.addEventListener("focus", () => {
+        if (!this.canEditBboxSize()) return;
+        this.bboxSizeEdit = { input, before: { ...this.bbox }, revision: this._documentRevision };
+        input.select();
+      });
+      input.addEventListener("input", () => this.previewBboxSize(input));
+      input.addEventListener("blur", () => this.finishBboxSizeEdit(input));
+      input.addEventListener("keydown", (event) => {
+        event.stopPropagation();
+        this.handleBboxSizeKey(event);
+      });
+    }
+  }
+
+  handleBboxSizeKey(event) {
+    if (event.key !== "Escape" || this.bboxSizeEdit?.input !== event.target) return;
+    event.preventDefault();
+    this.finishBboxSizeEdit(event.target, true);
+    event.target.blur();
+  }
+
+  canEditBboxSize() {
+    return !this._disposed && !this._isRestoring && !this.editingBlocked && !this.isPointerDown && !this.panorama
+      && !this.transformDraft && !this.isStagingActive();
+  }
+
+  previewBboxSize(input) {
+    const edit = this.bboxSizeEdit;
+    if (edit?.input !== input || edit.revision !== this._documentRevision || !this.canEditBboxSize()) return;
+    const axis = input.dataset.bboxDimension;
+    const raw = input.value.trim();
+    const pixels = Number(raw);
+    const next = { ...this.bbox, [axis]: pixels };
+    const valid = /^\d+$/.test(raw) && Number.isSafeInteger(pixels) && pixels >= 64 && next.width * next.height <= 4096 ** 2;
+    if (!valid || pixels === this.bbox[axis]) return;
+    this.bbox = next;
+    this.syncInferenceControls();
+    this.requestRender();
+  }
+
+  finishBboxSizeEdit(input, cancel = false) {
+    const edit = this.bboxSizeEdit;
+    if (edit?.input !== input) return;
+    this.bboxSizeEdit = null;
+    if (this._disposed || this._isRestoring || edit.revision !== this._documentRevision) return;
+    const axis = input.dataset.bboxDimension;
+    if (this.bbox[axis] !== edit.before[axis]) {
+      if (cancel) {
+        this.bbox = edit.before;
+        this.syncInferenceControls();
+        this.requestRender();
+      } else {
+        this.pushHistoryEntry({ kind: "bbox", before: edit.before, after: { ...this.bbox } });
+        this.flushSettingsToWidget();
+      }
+    }
+    this.updateHud();
+    this.updateHistoryButtons();
   }
 
   getStageViewportSize() {
@@ -3975,6 +4074,7 @@ class UniCanvasWidget {
     if (this.isPointerDown) return;
     const navigation = e.button === 1 || (e.button === 0 && (this.tool === "pan" || (this.tool === "move" && e.altKey)));
     if (this._isRestoring || this._disposed || this._canvasOperation || (this.editingBlocked && !navigation)) return;
+    this.bboxSizeEdit?.input.blur();
     if (this.panorama && !this.editingBlocked) {
       if (this.panoramaOrbit?.gesture) this.panoramaOrbit.finish();
       this.panorama.flushCamera();
@@ -5758,14 +5858,7 @@ class UniCanvasWidget {
     // Standalone pose editing draws the frame on the preview canvas above the 3D view.
     if (!this.poseEditor?.hidesBbox()) this.drawBbox(ctx);
     ctx.restore();
-    const inferenceSize = this.getInferenceSize();
-    this.updateInferenceSizeLabels(inferenceSize);
-    this.updateZoomResetButton();
-    const hudHTML = `<span class="vnccs-uc-chip">${this.tool}</span><span class="vnccs-uc-chip">${Math.round(this.view.scale * 100)}%</span><span class="vnccs-uc-chip">${this.bbox.width}×${this.bbox.height}</span><span class="vnccs-uc-chip">infer ${inferenceSize.width}×${inferenceSize.height}</span>`;
-    if (hudHTML !== this.lastHudHTML) {
-      this.lastHudHTML = hudHTML;
-      this.hud.innerHTML = hudHTML;
-    }
+    this.updateHud();
     this.updateStagingControls();
     this.updateTransformControls();
     this.updateSamControls();
@@ -7551,7 +7644,6 @@ class UniCanvasWidget {
     }
     const mode = poseRequest ? "img2img" : !hasRaster ? "txt2img" : rasterCoversBbox ? "inpaint" : "outpaint";
     const qwenInpaint = modelBase === "qwen_image21" && mode === "inpaint";
-    if (qwenInpaint && maskStats.nonzeroAlphaPixels > 0) requestSettings.edit_use_layers_as_reference = true;
     const imageCanvas = this.makeExportCanvas("image", inferenceSize, {
       fillBackground: mode === "img2img",
       forceOpaqueContentAlpha: mode === "outpaint" && modelBase !== "qwen_image21",
@@ -9301,17 +9393,21 @@ class UniCanvasWidget {
       const max = this.maxEditReferenceImages();
       const list = this.editReferenceImages();
       let layersFirst = this.settings.edit_use_layers_as_reference !== false;
+      let qwenInpaint = false;
       if (this.getModelBase() === "qwen_image21") {
         const imagePixels = this.getRasterContentInBboxStats().nonzeroAlphaPixels;
         const bboxPixels = Math.max(1, Math.round(this.bbox.width) * Math.round(this.bbox.height));
-        layersFirst = imagePixels > 0 && (layersFirst || (imagePixels >= bboxPixels && this.hasMaskContentInBbox()));
+        qwenInpaint = imagePixels >= bboxPixels && this.hasMaskContentInBbox();
+        layersFirst = imagePixels > 0 && (imagePixels < bboxPixels || (layersFirst && !qwenInpaint));
       }
       count.textContent = this.standalone
         ? `${list.length + Number(layersFirst)} / ${max + Number(layersFirst)}`
         : `${list.length} / ${max}`;
-      if (this.standalone || this.getModelBase() === "qwen_image21") hint.textContent = layersFirst
-        ? "Image 1 uses all visible image layers inside the selection bbox. Uploaded images follow it."
-        : "Uploaded images start at image 1. Canvas layers are not used as a reference.";
+      if (this.standalone || this.getModelBase() === "qwen_image21") hint.textContent = qwenInpaint
+        ? "Uploaded images start at image 1. Use Layers adds the clean canvas after the uploads."
+        : layersFirst
+          ? "Image 1 uses all visible image layers inside the selection bbox. Uploaded images follow it."
+          : "Uploaded images start at image 1. Canvas layers are not used as a reference.";
       list.forEach((data, index) => {
         const label = referenceSlotName(this.modelDescriptors, this.settings.generation_mode, index + (layersFirst ? 2 : 1)).text;
         const cell = document.createElement("div");

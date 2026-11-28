@@ -50,7 +50,10 @@ const context = {
 };
 const prototype = vm.runInNewContext(source.slice(source.indexOf("class UniCanvasWidget {"), source.indexOf("\napp.registerExtension(")) + "\nUniCanvasWidget.prototype", context);
 const widget = (values = {}) => Object.assign(Object.create(prototype), {
-  layers: [], undoStack: [], redoStack: [], panorama: null, origin: { x: 0, y: 0 }, size: { width: 100, height: 100 }, setStatus() {}, ...values,
+  layers: [], stagingItems: [], undoStack: [], redoStack: [], panorama: null,
+  origin: { x: 0, y: 0 }, size: { width: 100, height: 100 }, setStatus() {},
+  hudChips: { tool: {}, zoom: {}, inference: {}, dimensions: [] },
+  ...values,
 });
 
 for (const bbox of [{ x: 0, y: 0, width: 1024, height: 1024 }, { x: -384, y: 128, width: 768, height: 640 }]) {

@@ -9,6 +9,9 @@ const version = source.match(/const VNCCS_UNICANVAS_VERSION = "(\d+)"/)[1];
 const cachedTheme = themeSource.replace(/^.*(?:vnccs-uc-refs-row|vnccs-uc-refs-wide|vnccs-uc-ref-layers|data-use-layers-reference).*$/gm, "");
 const styles = source.match(/const STYLES = `([\s\S]*?)`;/)[1];
 const controls = source.slice(source.indexOf('      <div class="vnccs-uc-h3-panel" data-h3-panel'), source.indexOf('      <div class="vnccs-uc-lora-stack"'));
+const denoiseControl = source.match(/this\.denoiseControl\.innerHTML = `([\s\S]*?)`;/)[1];
+const denoiseListeners = source.slice(source.indexOf('    this.denoiseControl.addEventListener("input",'), source.indexOf('    this.left.addEventListener("input",'));
+const denoiseMethods = source.slice(source.indexOf("  getDenoiseControlSetting() {"), source.indexOf("  _escape(value) {"));
 const sync = source.slice(source.indexOf("  syncStandaloneGenerationControls() {"), source.indexOf("  presetRuntimeSettingKeys(preset) {"));
 const refs = source.slice(source.indexOf("  editReferenceImages() {"), source.indexOf("  // Anchor a popover below"));
 const inputListener = source.slice(source.indexOf('    this.left.addEventListener("input",'), source.indexOf('    this.left.addEventListener("change",'));
@@ -33,7 +36,7 @@ for (const [width, sidebarWidth, scale] of [[900, 280, 1], [1600, 336, 1], [1600
         body { margin:0; } #host { --vnccs-uc-ui-scale:${scale}; width:100vw; height:100vh; grid-template-columns:${sidebarWidth * scale}px minmax(0,1fr); grid-template-rows:1fr; }
         #host > .vnccs-uc-left { width:${sidebarWidth}px; }
         #host > .vnccs-uc-left, #host > .vnccs-uc-stage-wrap { grid-row:1; }
-      </style><div id="host" class="vnccs-unicanvas vnccs-uc-standalone"><div class="vnccs-uc-left">${controls}</div><div class="vnccs-uc-stage-wrap"></div></div>
+      </style><div id="host" class="vnccs-unicanvas vnccs-uc-standalone"><div class="vnccs-uc-left"><div class="vnccs-uc-side-control" id="denoise"></div>${controls}</div><div class="vnccs-uc-stage-wrap"></div></div>
       <script type="module">
         import { ensureUniCanvasModeStyles } from "/extensions/Utils/unicanvas/modes.mjs?v=${version}";
         ensureUniCanvasModeStyles();
@@ -47,22 +50,32 @@ for (const [width, sidebarWidth, scale] of [[900, 280, 1], [1600, 336, 1], [1600
             this.standalone = true; this.container = document.querySelector("#host"); this.stageWrap = document.querySelector(".vnccs-uc-stage-wrap");
             this.left = document.querySelector(".vnccs-uc-left");
             this.bbox = { width:64, height:64 };
-            this.settings = { generation_mode:"qwen_image21", steps:6, minimax_h3_steps:20, edit_use_layers_as_reference:true,
+            this.settings = { generation_mode:"qwen_image21", steps:6, denoise:1, minimax_h3_steps:20, edit_use_layers_as_reference:true,
               edit_reference_images:["data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="] };
+            this.denoiseControl = document.querySelector("#denoise");
+            this.denoiseControl.innerHTML = \`${denoiseControl}\`;
+            ${denoiseListeners}
             ${inputListener}
+            this.syncDenoiseControls();
           }
           _button(text, className, click, title) { const b = document.createElement("button"); b.type="button"; b.textContent=text; b.className=className; b.title=title || text; b.onclick=click; return b; }
           getModelBase() { return this.settings.generation_mode; }
           getRasterContentInBboxStats() { return { nonzeroAlphaPixels:this.emptyCanvas ? 0 : 4096 }; }
           hasMaskContentInBbox() { return Boolean(this.maskedCanvas); }
           syncSettingsToWidget() { this.savedSettings = JSON.stringify(this.settings); } scheduleStateUpload() {} setStatus() {}
-          ${sync}${refs}
+          parseNumericInput(input) { return Number(input.value); }
+          formatSettingNumber(value, digits) { return value.toFixed(digits); }
+          clearInputHistoryMarker() {}
+          ${sync}${refs}${denoiseMethods}
         }
         window.widget = new Host(); widget.syncStandaloneGenerationControls();
         document.querySelector("[data-standalone-refs]").onclick = () => widget.openEditReferenceImages();
       </script>` });
     });
     await page.goto("http://reference-controls.test/");
+    const denoise = page.locator("#denoise");
+    await expect(denoise).toBeHidden();
+    expect(await denoise.evaluate(el => el.getBoundingClientRect().height)).toBe(0);
     const geometry = await page.evaluate(() => {
       const grid = document.querySelector(".vnccs-uc-generation-grid");
       return Object.fromEntries(["steps", "sampler_name", "scheduler", "cfg"].map(key => {
@@ -111,8 +124,8 @@ for (const [width, sidebarWidth, scale] of [[900, 280, 1], [1600, 336, 1], [1600
     await expect(dialog.locator(".vnccs-uc-refs-hint")).toContainText("Uploaded images start at image 1");
     await page.evaluate(() => { widget.maskedCanvas = true; widget._vnccsRefsRender(); });
     await expect(dialog.getByRole("img")).toHaveCount(1);
-    await expect(dialog.getByRole("img")).toHaveAttribute("alt", "<image2>");
-    await expect(dialog.locator(".vnccs-uc-refs-count")).toHaveText("2 / 5");
+    await expect(dialog.getByRole("img")).toHaveAttribute("alt", "<image1>");
+    await expect(dialog.locator(".vnccs-uc-refs-count")).toHaveText("1 / 4");
     await expect(toggle).not.toBeChecked();
     await dialog.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
     const bounds = await page.evaluate(() => {
@@ -126,12 +139,13 @@ for (const [width, sidebarWidth, scale] of [[900, 280, 1], [1600, 336, 1], [1600
     await page.keyboard.press("Space");
     await expect(toggle).toBeChecked();
     expect(await page.evaluate(() => JSON.parse(widget.savedSettings).edit_use_layers_as_reference)).toBe(true);
-    await expect(dialog.getByRole("img")).toHaveAttribute("alt", "<image2>");
-    await expect(dialog.locator(".vnccs-uc-refs-count")).toHaveText("2 / 5");
+    await expect(dialog.getByRole("img")).toHaveAttribute("alt", "<image1>");
+    await expect(dialog.locator(".vnccs-uc-refs-hint")).toContainText("Use Layers adds the clean canvas after the uploads");
     await dialog.locator('[title="Close reference images"]').focus();
     await page.screenshot({ path:testInfo.outputPath("after.png") });
     for (const family of ["minimax_h3", "flux_klein", "krea2_edit", "sdxl"]) {
-      await page.evaluate(family => { widget.settings.generation_mode=family; widget.syncStandaloneGenerationControls(); }, family);
+      await page.evaluate(family => { widget.settings.generation_mode=family; widget.syncDenoiseControls(); widget.syncStandaloneGenerationControls(); }, family);
+      await expect(denoise.getByRole("slider")).toBeVisible();
       await expect(dialog).toBeHidden();
       if (family === "sdxl") {
         await expect(button).toBeHidden();
@@ -148,7 +162,8 @@ for (const [width, sidebarWidth, scale] of [[900, 280, 1], [1600, 336, 1], [1600
         }
       }
     }
-    await page.evaluate(() => { widget.settings.generation_mode="qwen_image21"; widget.syncStandaloneGenerationControls(); });
+    await page.evaluate(() => { widget.settings.generation_mode="qwen_image21"; widget.syncDenoiseControls(); widget.syncStandaloneGenerationControls(); });
+    await expect(denoise).toBeHidden();
     await expect(toggle).not.toBeChecked();
     await toggle.check();
   });

@@ -23,7 +23,8 @@ test("inference scale updates both panels and the HUD immediately without render
     const slider = { value: "1" }, customSlider = { value: "1" };
     const labels = [{ textContent: "" }, { textContent: "" }];
     Object.assign(widget, { standalone:true, settings:{ inference_scale:1, seed_mode:"fixed" },
-        bbox:{ width:1024, height:1024 }, hud:{ innerHTML:"" }, tool:"move", view:{ scale:1 },
+        bbox:{ width:1024, height:1024 }, hud:{}, tool:"move", view:{ scale:1 },
+        hudChips:{ tool:{}, zoom:{}, inference:{}, dimensions:[] }, isStagingActive:() => false,
         getGridSize:() => 8, roundToMultiple:(value, grid) => Math.round(value/grid)*grid,
         updateZoomResetButton() {}, requestRender() { assert.fail("scale updates need only the HUD"); },
         _isConfigLinked:() => false, normalizeGenerationSettings:() => ({ loader:{ key:"diffusion_model" } }),
@@ -40,7 +41,7 @@ test("inference scale updates both panels and the HUD immediately without render
         assert.equal(slider.max, 4);
         assert.deepEqual(labels.map(label => label.textContent), [`${scale.toFixed(1)} MP`, `${scale.toFixed(1)} MP`]);
         const size = widget.getInferenceSize();
-        assert.match(widget.hud.innerHTML, new RegExp(`infer ${size.width}×${size.height}`));
+        assert.equal(widget.hudChips.inference.textContent, `infer ${size.width}×${size.height}`);
     }
     assert.equal(widget.getInferenceSize().width, 2048);
     assert.equal(widget.getInferenceSize().height, 2048);
@@ -56,7 +57,7 @@ test("inference scale updates both panels and the HUD immediately without render
     assert.equal(slider.max, 3);
     assert.equal(slider.value, "1.25");
     assert.deepEqual(labels.map(label => label.textContent), ["1280×1280", "1280×1280"]);
-    assert.match(widget.hud.innerHTML, /infer 1280×1280/);
+    assert.equal(widget.hudChips.inference.textContent, "infer 1280×1280");
 });
 
 // A fake server: GET returns the stored document, POST stores one entry.

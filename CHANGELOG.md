@@ -1,3 +1,13 @@
+# Version 0.7.10
+
+## UniCanvas
+
+* **Qwen Edit 2.1 Inpaint.** UniCanvas encodes the source image and applies a gradient mask at each sampling step. The pink mask overlay stays in the editor, and Qwen receives the prompt as written. Inpaint uses fixed full denoise (`1.0`).
+* **Inpaint references.** Uploaded images start at `<image1>`. **Use Layers** adds the clean canvas from the generation box after the uploads.
+* **Qwen Turbo sampling.** Inpaint uses the official Turbo checkpoint's noise schedule, with separate schedules for the base model and Viggle Turbo LoRA.
+* **Mask edge blending.** UniCanvas feathers the result up to 8 canvas pixels from the original selection edge at any inference scale.
+* **Editable generation box dimensions.** Click either number in the `width×height` display to enter an exact size in pixels. The box updates as you type and saves when the field loses focus. Press Esc to cancel the current edit.
+
 # Version 0.7.9
 
 ## UniCanvas
