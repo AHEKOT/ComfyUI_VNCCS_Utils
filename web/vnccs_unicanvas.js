@@ -1442,7 +1442,7 @@ class UniCanvasWidget {
     this.undoBtn = this._button(UI_ICONS.undo, "vnccs-uc-icon", () => this.undo(), "Undo");
     this.redoBtn = this._button(UI_ICONS.redo, "vnccs-uc-icon", () => this.redo(), "Redo");
     this.fitBtn = this._button("Fit", "vnccs-uc-btn", () => this.fitView(), "Fit");
-    this.snapBtn = this._button(UI_ICONS.snap, "vnccs-uc-icon", () => this.toggleSnapToGrid(), "Snap to grid: off = the generation box moves freely, on = 64 px steps (Ctrl: 8 px)");
+    this.snapBtn = this._button(UI_ICONS.snap, "vnccs-uc-icon", () => this.toggleSnapToGrid(), "Snap to grid: move and resize the generation box in 1 px steps when off, 64 px when on (Ctrl/Cmd: 8 px)");
     this.zoomResetBtn = this._button("100%", "vnccs-uc-btn vnccs-uc-zoom-reset", () => this.resetZoom(), "Reset zoom to 100%");
     this.zoomResetBtn.hidden = true;
     this.gearBtn = this._button(UI_ICONS.gear, "vnccs-uc-icon vnccs-uc-gear", () => this.openUniCanvasSettings(), "UniCanvas settings");
@@ -4136,7 +4136,7 @@ class UniCanvasWidget {
       this.setStageScale(this.zoomDragStart.scale * scaleFactor, this.zoomDragStart.center);
     } else if (this.pointerMode === "bbox-move") {
       if (this.isStagingActive()) return;
-      const grid = this.bboxGridStep(e, true);
+      const grid = this.bboxGridStep(e);
       this.bbox.x = this.roundToMultiple(this.dragStart.bbox.x + point.x - this.dragStart.point.x, grid);
       this.bbox.y = this.roundToMultiple(this.dragStart.bbox.y + point.y - this.dragStart.point.y, grid);
     } else if (this.pointerMode === "bbox-resize") {
@@ -5436,31 +5436,30 @@ class UniCanvasWidget {
     return null;
   }
 
-  // Snap uses 64 px, or a finer step with Ctrl/Cmd. Free moves stay pixel-exact.
-  bboxGridStep(event, moving) {
-    if (this.snapToGrid) {
-      if (event?.ctrlKey || event?.metaKey) return moving ? 8 : this.getGridSize();
-      return MOVE_SNAP_GRID_SIZE;
-    }
-    return moving ? 1 : this.getGridSize();
+  bboxGridStep(event) {
+    if (!this.snapToGrid) return 1;
+    if (event?.ctrlKey || event?.metaKey) return 8;
+    return MOVE_SNAP_GRID_SIZE;
   }
 
   resizeBbox(point, event) {
     const box = { ...this.dragStart.bbox };
     const handle = this.dragStart.bboxHandle || "";
-    const grid = this.bboxGridStep(event, false);
+    const grid = this.bboxGridStep(event);
+    const resizeWidth = handle.includes("w") || handle.includes("e");
+    const resizeHeight = handle.includes("n") || handle.includes("s");
     const center = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     let left = box.x;
     let right = box.x + box.width;
     let top = box.y;
     let bottom = box.y + box.height;
     if (event?.altKey) {
-      if (handle.includes("w") || handle.includes("e")) {
+      if (resizeWidth) {
         const halfWidth = Math.abs(point.x - center.x);
         left = center.x - halfWidth;
         right = center.x + halfWidth;
       }
-      if (handle.includes("n") || handle.includes("s")) {
+      if (resizeHeight) {
         const halfHeight = Math.abs(point.y - center.y);
         top = center.y - halfHeight;
         bottom = center.y + halfHeight;
@@ -5471,10 +5470,8 @@ class UniCanvasWidget {
       if (handle.includes("n")) top = point.y;
       if (handle.includes("s")) bottom = point.y;
     }
-    if (right - left < 64) handle.includes("w") ? left = right - 64 : right = left + 64;
-    if (bottom - top < 64) handle.includes("n") ? top = bottom - 64 : bottom = top + 64;
-    let width = this.roundToMultiple(Math.max(64, right - left), grid);
-    let height = this.roundToMultiple(Math.max(64, bottom - top), grid);
+    let width = resizeWidth ? this.roundToMultiple(Math.max(64, right - left), grid) : box.width;
+    let height = resizeHeight ? this.roundToMultiple(Math.max(64, bottom - top), grid) : box.height;
     if (event?.shiftKey && !event?.altKey) {
       const ratio = box.width / box.height;
       if (width / height > ratio) width = this.roundToMultiple(height * ratio, grid);
@@ -7553,11 +7550,13 @@ class UniCanvasWidget {
       return;
     }
     const mode = poseRequest ? "img2img" : !hasRaster ? "txt2img" : rasterCoversBbox ? "inpaint" : "outpaint";
+    const qwenInpaint = modelBase === "qwen_image21" && mode === "inpaint";
+    if (qwenInpaint && maskStats.nonzeroAlphaPixels > 0) requestSettings.edit_use_layers_as_reference = true;
     const imageCanvas = this.makeExportCanvas("image", inferenceSize, {
       fillBackground: mode === "img2img",
       forceOpaqueContentAlpha: mode === "outpaint" && modelBase !== "qwen_image21",
     });
-    const userMaskCanvas = this.makeExportCanvas("mask", inferenceSize);
+    const userMaskCanvas = this.makeExportCanvas("mask", qwenInpaint ? outputSize : inferenceSize);
     const maskCanvas = mode === "outpaint" ? this.makeOutpaintMaskCanvas(userMaskCanvas, inferenceSize, requestSettings) : userMaskCanvas;
     const batchSize = Math.max(1, Math.min(99, Math.round(Number(requestSettings.batch_size) || 1)));
     requestSettings.batch_size = batchSize;
@@ -9301,8 +9300,12 @@ class UniCanvasWidget {
       grid.innerHTML = "";
       const max = this.maxEditReferenceImages();
       const list = this.editReferenceImages();
-      const layersFirst = this.settings.edit_use_layers_as_reference !== false
-        && (this.getModelBase() !== "qwen_image21" || this.getRasterContentInBboxStats().nonzeroAlphaPixels > 0);
+      let layersFirst = this.settings.edit_use_layers_as_reference !== false;
+      if (this.getModelBase() === "qwen_image21") {
+        const imagePixels = this.getRasterContentInBboxStats().nonzeroAlphaPixels;
+        const bboxPixels = Math.max(1, Math.round(this.bbox.width) * Math.round(this.bbox.height));
+        layersFirst = imagePixels > 0 && (layersFirst || (imagePixels >= bboxPixels && this.hasMaskContentInBbox()));
+      }
       count.textContent = this.standalone
         ? `${list.length + Number(layersFirst)} / ${max + Number(layersFirst)}`
         : `${list.length} / ${max}`;

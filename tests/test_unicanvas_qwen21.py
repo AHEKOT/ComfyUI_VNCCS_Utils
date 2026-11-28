@@ -91,32 +91,23 @@ def test_canvas_reference_keeps_its_size_and_sampler_matches_encoder_rounding(mo
     assert ctx.denoise == 1.0 and "noise_mask" not in latent
 
 
-@pytest.mark.parametrize("mode", ["inpaint", "outpaint"])
-def test_masked_qwen_edit_removes_source_pixels_and_keeps_canvas_coordinates(mode):
-    from types import SimpleNamespace
+def test_outpaint_removes_source_pixels_and_keeps_canvas_coordinates():
     from PIL import Image
+    from nodes.unicanvas.masking import _combine_mask_with_source_alpha
 
     module = _get_unicanvas_model_module("qwen_image21")
     source = Image.new("RGBA", (96, 64), (10, 30, 50, 255))
     mask = Image.new("RGBA", source.size)
     mask.paste((255, 255, 255, 255), (47, 19, 63, 36))
     mask.putpixel((46, 20), (255, 255, 255, 128))
-    if mode == "outpaint":
-        from nodes.unicanvas.masking import _combine_mask_with_source_alpha
-
-        source.putpixel((70, 20), (0, 0, 0, 0))
-        mask = _combine_mask_with_source_alpha(mask, source)
-    ctx = SimpleNamespace(mode=mode, source_rgba=source, source=source.convert("RGB"),
-                          reference_source=source.convert("RGB"), mask_image=mask, draw_id="hole")
-    if mode == "outpaint":
-        ctx.source = ctx.reference_source = module.prepare_outpaint_reference_image(source, mask, ctx.draw_id)
-    module.on_mask_prepared(ctx)
-    assert ctx.reference_source.size == source.size
-    assert ctx.reference_source.getpixel((48, 20)) == (128, 128, 128), "The mask is a hole, not a retained source pixel"
-    assert ctx.reference_source.getpixel((46, 20)) == (128, 128, 128), "Feather the paste, not the gray reference"
-    assert ctx.reference_source.getpixel((45, 20)) == (10, 30, 50)
-    if mode == "outpaint":
-        assert ctx.reference_source.getpixel((70, 20)) == (128, 128, 128)
+    source.putpixel((70, 20), (0, 0, 0, 0))
+    mask = _combine_mask_with_source_alpha(mask, source)
+    reference = module.prepare_outpaint_reference_image(source, mask, "hole")
+    assert reference.size == source.size
+    assert reference.getpixel((48, 20)) == (128, 128, 128)
+    assert reference.getpixel((46, 20)) == (128, 128, 128)
+    assert reference.getpixel((45, 20)) == (10, 30, 50)
+    assert reference.getpixel((70, 20)) == (128, 128, 128)
     assert source.getpixel((48, 20)) == (10, 30, 50, 255)
 
 
@@ -207,11 +198,50 @@ def test_prepare_reference_conditioning_wires_slots_and_preserves_user_prompt(mo
     assert torch.equal(captured["images"][1], working)
     assert captured["images"][2] is scaled_ref
     expected_prompt = "Keep the face from <image2>."
-    if mode in {"inpaint", "outpaint"}:
+    if mode == "outpaint":
         from nodes.unicanvas.models.qwen_image21 import QWEN21_OUTPAINT_INSTRUCTION
         expected_prompt = f"{QWEN21_OUTPAINT_INSTRUCTION} {expected_prompt}"
     assert captured["prompt"] == expected_prompt
     assert captured["resolution"] == 0
+
+
+@pytest.mark.parametrize("connected", [(), (1, 3), tuple(range(1, 11))])
+def test_inpaint_appends_marked_copy_after_connected_references(monkeypatch, connected):
+    from nodes.unicanvas.models import qwen_image21
+
+    working = torch.rand(1, 64, 96, 4)
+    guide = working.clone()
+    guide[:, 18:33, 50:67, :3] = torch.tensor([1.0, 143 / 255, 163 / 255])
+    references = {f"reference_image_{index}": torch.full((1, 64, 96, 3), index / 10) for index in connected}
+    settings = {
+        "draw_mode": "inpaint", "edit_use_layers_as_reference": False,
+        "_qwen21_clip": "CLIP", "_qwen21_marked_reference": guide,
+        "_qwen21_prompt": "Borrow the shirt from <image2>." if connected else "Make the shirt red.",
+        "_external": {"references": references},
+    }
+    calls = []
+
+    def call_comfy_node(name, **kwargs):
+        if name == "ImageScale":
+            return (kwargs["image"],)
+        calls.append((name, kwargs))
+        return ("POS", "NEG")
+
+    monkeypatch.setattr(qwen_image21, "_call_comfy_node", call_comfy_node)
+    module = _get_unicanvas_model_module("qwen_image21")
+    assert module.prepare_reference_conditioning(None, None, object(), working, settings) == ("POS", "NEG")
+    (name, encoded), = calls
+    assert name == "TextEncodeQwenImage21"
+    guide_slot = len(connected) + 2
+    assert list(encoded["images"]) == [f"image_{number}" for number in range(1, guide_slot + 1)]
+    for image, expected in zip(encoded["images"].values(), (working, *references.values(), guide), strict=True):
+        assert torch.equal(image, expected)
+    assert encoded["prompt"] == (
+        f"{settings['_qwen21_prompt']}\n"
+        f"Apply this edit to <image1> in the area highlighted in pink in <image{guide_slot}>. "
+        "Preserve the rest of <image1>."
+    )
+    assert encoded["resolution"] == 0
 
 
 def test_prepare_reference_conditioning_txt2img_scales_external_reference(monkeypatch):
@@ -574,13 +604,12 @@ def test_outpaint_lora_applies_only_in_outpaint(monkeypatch, tmp_path):
     monkeypatch.setattr("nodes.unicanvas.loras._apply_lora_cached", lambda m, c, name, strength, clip_strength=None: calls.append(name) or (m, c))
     module = _get_unicanvas_model_module("qwen_image21")
     base = {"qwen_lora_name": "", **{k: v for k, v in module.defaults.items() if k.startswith("qwen21_outpaint")}}
-    for mode in ("txt2img", "img2img"):
+    for mode in ("txt2img", "img2img", "inpaint"):
         module.apply_loras("m", "c", {**base, "draw_mode": mode})
     assert calls == []
-    for mode in ("inpaint", "outpaint"):
-        module.apply_loras("m", "c", {**base, "draw_mode": mode, "lora_stack": [{"name": "qwen-image-2.1-outpaint-v2.safetensors", "strength": 1.0}]})
-        assert calls == [qwen_image21.QWEN21_OUTPAINT_LORA_NAME]  # the user's copy is not applied twice
-        calls.clear()
+    module.apply_loras("m", "c", {**base, "draw_mode": "outpaint", "lora_stack": [{"name": "qwen-image-2.1-outpaint-v2.safetensors", "strength": 1.0}]})
+    assert calls == [qwen_image21.QWEN21_OUTPAINT_LORA_NAME]  # the user's copy is not applied twice
+    calls.clear()
     # Wired by hand into the user's stack, it applies in any mode.
     module.apply_loras("m", "c", {**base, "draw_mode": "img2img", "lora_stack": [{"name": "ausboss/qwen-image-2.1-outpaint-v2.safetensors", "strength": 0.8}]})
     assert calls == ["ausboss/qwen-image-2.1-outpaint-v2.safetensors"]
