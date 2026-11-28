@@ -386,6 +386,7 @@ function handleUniCanvasHistoryKeyDown(event) {
   if (isUniCanvasTextTarget(event)) {
     // A focused text field keeps its native editing and undo; ComfyUI still
     // never sees the key.
+    widget.handleBboxSizeKey?.(event);
     event.stopImmediatePropagation();
     return;
   }

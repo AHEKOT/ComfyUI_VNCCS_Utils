@@ -17,19 +17,25 @@ from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
 import torch
-from PIL import Image, ImageChops, ImageFilter
+from PIL import Image
 
 from ..comfy_bridge import _call_comfy_node
 from ..debug import _conditioning_debug, _latent_debug, _uc_log
 from ..loaders import _load_generation_assets
-from ..imaging import _decode_data_url, _pil_rgba_to_image_tensor, _pil_to_mask_image
-from ..latents import _unwrap_latent_samples
+from ..imaging import _decode_data_url, _pil_rgba_to_image_tensor, _pil_to_image_tensor, _pil_to_mask_image
+from ..latents import _encode_source_latent, _unwrap_latent_samples
 from .. import loras
 from ..loras import LoraRequirement, _lora_name_matches
 from ..paths import _get_full_path_agnostic, _resolve_model_filename, _safe_get_folder_paths
 from ..sampling import _ensure_direct_sampling_prompt_context, _report_comfy_sampling_progress, _suppress_direct_sampling_comfy_progress
 from .base import UniCanvasModelModule, _reference_image_slots
 from .capabilities import STANDARD_TASKS, ModelCapabilities, PromptGuide, ReferenceInputs
+from .qwen_image21_inpaint import (
+    Qwen21InpaintSampler,
+    base_inpaint_sigmas,
+    official_turbo_inpaint_sigmas,
+    prepare_inpaint_masks,
+)
 from .qwen_image21_viggle import apply_viggle_turbo_lora, has_viggle_turbo, viggle_turbo_sigmas
 
 
@@ -45,6 +51,18 @@ def _qwen21_sampling_model(model: Any):
     return _call_comfy_node("ModelAttentionBackend", model=model, attention="pytorch attention")[0]
 
 
+def _uses_official_turbo_checkpoint(model: Any, settings: dict[str, Any]) -> bool:
+    # Native loader metadata also identifies the checkpoint in config-fed draws.
+    patcher_init = getattr(model, "cached_patcher_init", None)
+    args = patcher_init[1] if patcher_init else ()
+    filename = args[0] if args and isinstance(args[0], (str, os.PathLike)) else None
+    if filename is None and settings.get("model_loader") != "external":
+        key = "gguf_model_name" if settings.get("model_loader") == "gguf" else "diffusion_model_name"
+        filename = settings.get(key)
+    name = str(filename or "").replace("\\", "/").rsplit("/", 1)[-1].lower().replace("-", "_")
+    return name.startswith(("qwen_image_2.1_turbo_", "qwen_image_2.1_turbo."))
+
+
 QWEN_IMAGE21_DEFAULTS: dict[str, Any] = {
     "generation_mode": "qwen_image21",
     "model_loader": "diffusion_model",
@@ -58,7 +76,7 @@ QWEN_IMAGE21_DEFAULTS: dict[str, Any] = {
     # Viggle turbo on by default: 6 steps at CFG 1 (verified subject extraction in ~9 s).
     "steps": 6,
     "cfg": 1.0,
-    "denoise": 1.0,
+    "denoise": 0.75,
     "qwen21_turbo_enabled": True,
     "qwen_lora_name": "",  # filled below with the turbo LoRA name
     "qwen_lora_strength": 1.0,
@@ -86,10 +104,6 @@ QWEN21_OUTPAINT_LORA_NAME = f"ausboss/{QWEN21_OUTPAINT_LORA_FILENAME}"
 QWEN21_OUTPAINT_FILL = (128, 128, 128)
 QWEN21_OUTPAINT_INSTRUCTION = "Outpaint the image: replace the solid gray areas with a seamless continuation of the scene, keeping the existing picture unchanged."
 QWEN_IMAGE21_DEFAULTS["qwen21_outpaint_lora_name"] = QWEN21_OUTPAINT_LORA_NAME
-# Match MASK_OVERLAY_COLOR in the UniCanvas viewport.
-QWEN21_MASK_OVERLAY_COLOR = (255, 143, 163)
-QWEN21_MASK_OVERLAY_OPACITY = 0.48
-
 QWEN21_POSE_LORA_REPO_ID = "MIUProject/VNCCS_PoseStudio_QI2.1"
 QWEN21_POSE_LORA_REVISION = "7bec8407e327be44d0b5dd75adb43341fe6919a4"
 QWEN21_POSE_LORA_FILENAME = "VNCCS_QI2_PoseStudioV3.safetensors"
@@ -183,7 +197,8 @@ QWEN_IMAGE21_EDIT_PROMPT_GUIDE = PromptGuide(
         "image is present, <image1> is the working area and <image2>, <image3>, ... are donors "
         "of a person, product, background or style. Otherwise uploads start at <image1>. "
         "(\"Place <image2>'s character in <image1>. Keep hairstyle, clothing and facial features "
-        "identical.\"). For inpaint describe only the masked region; for outpaint describe what "
+        "identical.\"). Describe what should appear in the inpaint mask. Inpaint uploads start at "
+        "<image1>, and Use Layers adds the clean working area after the uploads. For outpaint describe what "
         "extends into the empty area. Text to keep or write goes in quotes, verbatim."
     ),
     examples=(
@@ -198,12 +213,9 @@ QWEN_IMAGE21_EDIT_PROMPT_GUIDE = PromptGuide(
 class QwenImage21UniCanvasModule(UniCanvasModelModule):
     """UniCanvas adapter for Qwen-Image-2.1 (RGBA by default).
 
-    Draws start from an empty latent at full denoise. Inpaint uses the original
-    canvas and a pink-marked copy as references. Outpaint fills gray holes.
-    Connected references are numbered consecutively, with the working area
-    first when enabled and present.
-    The decoded alpha channel is preserved without additional
-    transparency instructions or background flattening.
+    Inpaint denoises the source latent inside a gradient mask. Other draws start
+    from an empty latent at full denoise. Outpaint fills gray holes.
+    The decoded alpha channel is preserved.
     """
 
     capabilities: ModelCapabilities = ModelCapabilities(
@@ -247,7 +259,6 @@ class QwenImage21UniCanvasModule(UniCanvasModelModule):
 
     sampling_scratch_keys: ClassVar[tuple[str, ...]] = (
         "_qwen21_source_empty",
-        "_qwen21_marked_reference",
         "_qwen21_clip",
         "_qwen21_prompts",
         "_qwen21_prompt",
@@ -315,25 +326,12 @@ class QwenImage21UniCanvasModule(UniCanvasModelModule):
         ctx.settings["_qwen21_source_empty"] = ctx.source_empty
         if not ctx.pose_images and ctx.mode != "outpaint":
             ctx.reference_image_tensor = _pil_rgba_to_image_tensor(ctx.source_rgba)
-        if ctx.mode == "inpaint":
-            alpha = _pil_to_mask_image(ctx.mask_image).point(lambda value: round(value * QWEN21_MASK_OVERLAY_OPACITY))
-            overlay = Image.new("RGBA", ctx.source_rgba.size, QWEN21_MASK_OVERLAY_COLOR)
-            overlay.putalpha(alpha)
-            annotated = Image.alpha_composite(ctx.source_rgba, overlay)
-            ctx.settings["_qwen21_marked_reference"] = _pil_rgba_to_image_tensor(annotated)
 
     def prepare_masks(self, ctx, mask_image: Image.Image, original_mask: Image.Image) -> tuple[Image.Image, Image.Image]:
         if ctx.mode != "inpaint":
             return super().prepare_masks(ctx, mask_image, original_mask)
-        guide = _pil_to_mask_image(mask_image).point(lambda value: 255 if value > 8 else 0)
-        paste = _pil_to_mask_image(original_mask).point(lambda value: value if value > 8 else 0)
-        if paste.size != ctx.output_size:
-            paste = paste.resize(ctx.output_size, Image.Resampling.NEAREST)
-        if not guide.getbbox() and paste.getbbox():
-            raise ValueError("The mask is too small at this inference size. Increase Inference scale.")
-        # Feather at canvas resolution so inference scaling cannot widen the seam.
-        feather = paste.filter(ImageFilter.BoxBlur(8))
-        return guide, ImageChops.lighter(paste, feather)
+        size = self.canvas_latent_image_size(ctx.width, ctx.height)
+        return prepare_inpaint_masks(original_mask, size, ctx.output_size, ctx.request.coherence_edge_size, ctx.request.mask_blur)
 
     def prepare_pose_edit(self, ctx) -> None:
         super().prepare_pose_edit(ctx)
@@ -374,8 +372,13 @@ class QwenImage21UniCanvasModule(UniCanvasModelModule):
         if pose_images:
             return dict(enumerate(pose_images, start=1))
         settings = gen_settings or {}
-        if settings.get("draw_mode") in {"inpaint", "outpaint"}:
-            # Masked edits always use the canvas as their first reference.
+        if settings.get("draw_mode") == "inpaint":
+            images = list(_reference_image_slots(None, settings).values())
+            if image_tensor is not None and settings.get("edit_use_layers_as_reference") is not False:
+                images.append(image_tensor)
+            return dict(enumerate(images, start=1))
+        if settings.get("draw_mode") == "outpaint":
+            # The outpaint LoRA reads the gray-padded canvas as the first reference.
             settings = {**settings, "edit_use_layers_as_reference": True}
         slots = _reference_image_slots(image_tensor, settings)
         if (settings.get("draw_mode") == "txt2img" or settings.get("_qwen21_source_empty")) and settings.get("edit_use_layers_as_reference") is not False:
@@ -431,24 +434,16 @@ class QwenImage21UniCanvasModule(UniCanvasModelModule):
         instruction = str(gen_settings.get("_qwen21_prompt") or "") if pose_edit else self.assemble_instruction(
             gen_settings.get("_qwen21_prompt"), slots, outpaint=mode == "outpaint", use_layers=use_layers,
         )
-        marked_slot = None
-        marked_reference = gen_settings.get("_qwen21_marked_reference") if mode == "inpaint" and not pose_edit else None
-        if marked_reference is not None:
-            marked_slot = len(slots) + 1
-            slots[marked_slot] = marked_reference
-            instruction = (
-                f"{instruction}\n"
-                f"Apply this edit to <image1> in the area highlighted in pink in <image{marked_slot}>. "
-                "Preserve the rest of <image1>."
-            )
         negative_prompt = str(gen_settings.get("_qwen21_negative_prompt") or "")
         condition_images = {slot: self._prepare_qi21_condition_image(tensor) for slot, tensor in slots.items()}
         if preserve_canvas_size and pose_edit:
             resolution = 0
+        elif mode == "inpaint":
+            resolution = 1024
         elif preserve_canvas_size and slots and slots.get(1) is image_tensor:
             # The encoder has one resolution for every slot, so scale only the extra references here.
             for slot, image in condition_images.items():
-                if slot == 1 or slot == marked_slot:
+                if slot == 1:
                     continue
                 height, width = image.shape[1:3]
                 ratio = math.sqrt(width / height)
@@ -666,35 +661,63 @@ class QwenImage21UniCanvasModule(UniCanvasModelModule):
         width: int | None = None,
         height: int | None = None,
     ):
-        external = (gen_settings or {}).get("_external")
+        external = gen_settings.get("_external")
         config_loras = loras._active_lora_names(external.get("lora_stack") if isinstance(external, dict) else None)
-        # A turbo merged by a linked VNCSS Config still needs the student schedule.
-        if not (has_viggle_turbo(model) or loras._lora_name_in(QWEN21_TURBO_LORA_NAME, config_loras)):
+        inpaint = gen_settings.get("draw_mode") == "inpaint"
+        official_turbo = inpaint and _uses_official_turbo_checkpoint(model, gen_settings)
+        # A Viggle LoRA merged by a linked VNCSS Config still needs the student schedule.
+        viggle = not official_turbo and (has_viggle_turbo(model) or loras._lora_name_in(QWEN21_TURBO_LORA_NAME, config_loras))
+        if not (inpaint or viggle):
             return super().sample_latent(
                 model, positive, negative, latent, seed, steps, cfg, sampler_name, scheduler,
                 denoise, gen_settings, draw_id,
             )
-        if int(steps) != 6 or abs(float(cfg) - 1.0) > 1e-6 or float(denoise) != 1.0:
+        if viggle and (int(steps) != QWEN21_TURBO_STEPS or abs(float(cfg) - 1.0) > 1e-6 or (not inpaint and denoise != 1.0)):
             raise ValueError("[VNCCS UniCanvas] QI2 turbo requires 6 steps, CFG 1 and denoise 1.")
-        _ensure_direct_sampling_prompt_context()
-        sigmas = viggle_turbo_sigmas(latent)
+        if official_turbo:
+            sigmas = official_turbo_inpaint_sigmas(steps)
+        elif viggle:
+            sigmas = viggle_turbo_sigmas(latent)
+        else:
+            height, width = latent["samples"].shape[-2:]
+            sigmas = base_inpaint_sigmas(steps, height * width)
         total = len(sigmas) - 1
-        _uc_log(draw_id, "Viggle turbo sampling", {"sigmas": [round(float(s), 4) for s in sigmas], "cfg": cfg, "seed": seed})
+        _ensure_direct_sampling_prompt_context()
+        _uc_log(draw_id, "QI2.1 sampling", {
+            "sigmas": [round(float(s), 4) for s in sigmas], "cfg": cfg, "seed": seed,
+            "turbo": "official" if official_turbo else "viggle" if viggle else False, "inpaint": inpaint,
+        })
         noise = _call_comfy_node("RandomNoise", noise_seed=seed)[0]
-        guider = _call_comfy_node("BasicGuider", model=model, conditioning=positive)[0]
-        sampler = _call_comfy_node("KSamplerSelect", sampler_name="euler")[0]
+        if inpaint and cfg > 1.0 and not viggle:
+            guider = _call_comfy_node("CFGGuider", model=model, positive=positive, negative=negative, cfg=cfg)[0]
+        else:
+            guider = _call_comfy_node("BasicGuider", model=model, conditioning=positive)[0]
+        sampler = Qwen21InpaintSampler() if inpaint else _call_comfy_node("KSamplerSelect", sampler_name="euler")[0]
         with _suppress_direct_sampling_comfy_progress(), _report_comfy_sampling_progress(draw_id, total):
             out = _call_comfy_node("SamplerCustomAdvanced", noise=noise, guider=guider, sampler=sampler,
                                    sigmas=sigmas, latent_image=latent)[0]
-        _uc_log(draw_id, "Viggle turbo sampling output", _latent_debug(out))
+        if inpaint:
+            out.pop("noise_mask", None)
+        _uc_log(draw_id, "QI2.1 sampling output", _latent_debug(out))
         return out
 
     # -- draw hooks -----------------------------------------------------------------------
 
+    @staticmethod
+    def canvas_latent_image_size(width: int, height: int) -> tuple[int, int]:
+        # Match the native encoder's 32 px rounding for older inference sizes.
+        return max(32, 32 * round(width / 32)), max(32, 32 * round(height / 32))
+
     def prepare_generation_latent(self, ctx) -> Any:
         ctx.denoise = ctx.settings["denoise"] = 1.0
-        # Match the native encoder's 32 px rounding for callers with older inference sizes.
-        width, height = (max(32, 32 * round(side / 32)) for side in (ctx.width, ctx.height))
-        latent = self.create_empty_latent(width, height, ctx.settings, draw_id=ctx.draw_id)
+        size = self.canvas_latent_image_size(ctx.width, ctx.height)
+        if ctx.mode == "inpaint":
+            if ctx.source_empty or ctx.mask is None:
+                raise ValueError("Qwen inpaint requires an image and a mask inside the bbox.")
+            image = ctx.image_tensor if ctx.source.size == size else _pil_to_image_tensor(ctx.source.resize(size, Image.Resampling.LANCZOS))
+            latent = _encode_source_latent(ctx.vae, image, None, 0, ctx.draw_id)
+            latent["noise_mask"] = ctx.mask
+        else:
+            latent = self.create_empty_latent(*size, ctx.settings, draw_id=ctx.draw_id)
         _uc_log(ctx.draw_id, "Qwen-Image-2.1 latent prepared", {"mode": ctx.mode, "latent": _latent_debug(latent)})
         return latent

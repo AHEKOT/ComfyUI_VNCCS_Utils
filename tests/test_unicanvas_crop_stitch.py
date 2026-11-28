@@ -55,7 +55,7 @@ def _inpaint_pipeline(family, settings=None):
     mask = _mask((512, 384), (220, 70, 284, 102))
     request = SimpleNamespace(settings=settings, mode="inpaint", denoise=1.0,
                               payload={"mask": mask, "return_tensor": True}, draw_id="bbox",
-                              steps=6, task=SimpleNamespace(key="inpaint"))
+                              steps=6, coherence_edge_size=16, mask_blur=16, task=SimpleNamespace(key="inpaint"))
     pipeline = ImageDrawPipeline(_get_unicanvas_model_module(family), request)
     ctx = pipeline.ctx
     ctx.source_rgba = Image.new("RGBA", mask.size, (0, 0, 255, 255))
@@ -81,15 +81,17 @@ def test_diffusion_crop_and_stitch_remains_an_explicit_option(monkeypatch):
 
 
 @pytest.mark.parametrize("use_layers", [True, False])
-@pytest.mark.parametrize("canvas_scale", [1, 2])
-def test_qwen_inpaint_keeps_bbox_geometry_and_limits_the_paste_edge(use_layers, canvas_scale, monkeypatch):
+@pytest.mark.parametrize("canvas_scale", [0.5, 1, 2])
+def test_qwen_inpaint_keeps_bbox_geometry_and_composites_the_feathered_result(use_layers, canvas_scale, monkeypatch):
+    pytest.importorskip("torch")
+    pytest.importorskip("cv2")
     # Old canvases saved crop=True by default; edit models must still use the full bbox.
     pipeline, mask = _inpaint_pipeline("qwen_image21", {
         crop_stitch.CROP_SETTING: True, "edit_use_layers_as_reference": use_layers,
         "_qwen21_clip": "clip", "_qwen21_prompt": "girl in forest",
     })
     ctx, module = pipeline.ctx, pipeline.module
-    ctx.output_size = tuple(side * canvas_scale for side in mask.size)
+    ctx.output_size = tuple(int(side * canvas_scale) for side in mask.size)
     canvas_mask = mask.resize(ctx.output_size, Image.Resampling.NEAREST)
     monkeypatch.setattr(draw_pipeline, "_decode_data_url", lambda image, mode: canvas_mask)
     pipeline.crop_to_mask()
@@ -106,16 +108,15 @@ def test_qwen_inpaint_keeps_bbox_geometry_and_limits_the_paste_edge(use_layers, 
     monkeypatch.setattr(type(module), "_encode_qi21", encode)
     monkeypatch.setattr(type(module), "_prepare_qi21_condition_image", lambda self, image: image)
     module.prepare_reference_conditioning([], [], object(), ctx.reference_image_tensor, ctx.settings)
-    assert seen["resolution"] == 0
-    original = np.asarray(ctx.source_rgba)
-    assert np.array_equal(seen["images"][1][0], original)
-    guide = seen["images"][2][0]
-    assert guide.shape == original.shape == (384, 512, 4)
-    assert tuple(guide[80, 225]) == (122, 68, 211, 255)
-    assert tuple(guide[80, 210]) == (0, 0, 255, 255)
-    if canvas_scale == 1:
-        selected = np.asarray(mask.getchannel("A")) > 0
-        assert np.array_equal(np.any(guide != original, axis=2), selected)
+    assert seen["resolution"] == 1024
+    if use_layers:
+        assert set(seen["images"]) == {1}
+        assert np.array_equal(seen["images"][1][0], np.asarray(ctx.source_rgba))
+    else:
+        assert seen["images"] == {}
+    assert ctx.mask.shape == (1, 384 // 8, 512 // 8)
+    assert ctx.mask[0, 10, 30] == 255 and ctx.mask[0, 0, 0] == 0
+    assert np.any((ctx.mask > 0) & (ctx.mask < 255))
     assert ctx.settings["edit_use_layers_as_reference"] is use_layers, "The next draw's preference is unchanged"
     generated = Image.new("RGBA", mask.size, (0, 255, 0, 255))
     generated.paste((255, 0, 0, 255), (220, 70, 240, 102))
@@ -132,12 +133,17 @@ def test_qwen_inpaint_keeps_bbox_geometry_and_limits_the_paste_edge(use_layers, 
     result = pipeline.save_result()
     assert (result["inference_width"], result["inference_height"]) == mask.size
     assert saved[0].size == saved[1].size == ctx.output_size
+    paste = np.asarray(saved[1])
     left, top, right, bottom = canvas_mask.getbbox()
-    assert saved[1].getbbox() == (left - 8, top - 8, right + 8, bottom + 8)
-    y = 80 * canvas_scale
-    assert 255 == saved[1].getpixel((left, y)) > saved[1].getpixel((left - 1, y)) > saved[1].getpixel((left - 8, y)) > 0
+    ys, xs = np.ogrid[:paste.shape[0], :paste.shape[1]]
+    dx = np.maximum(np.maximum(left - xs, xs - (right - 1)), 0)
+    dy = np.maximum(np.maximum(top - ys, ys - (bottom - 1)), 0)
+    assert np.all(paste[dx**2 + dy**2 >= 8**2] == 0)
+    assert np.all(paste[top:bottom, left:right] == 255)
+    y = int(80 * canvas_scale)
+    assert 0 < paste[y, left - 7] < paste[y, left - 1] < 255
     pixels = result["tensor"][0]
-    assert tuple(pixels[y, 225 * canvas_scale]) == (255, 0, 0, 255), "generated pixels keep bbox coordinates"
-    assert tuple(pixels[y, 260 * canvas_scale]) == (0, 255, 0, 255)
-    outside = np.asarray(saved[1]) == 0
+    assert tuple(pixels[y, int(230 * canvas_scale)]) == (255, 0, 0, 255), "generated pixels keep bbox coordinates"
+    assert tuple(pixels[y, int(260 * canvas_scale)]) == (0, 255, 0, 255)
+    outside = paste == 0
     assert np.all(pixels[outside] == (0, 0, 255, 255))

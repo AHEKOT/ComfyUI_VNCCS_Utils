@@ -43,6 +43,7 @@ test("fixture: inference scale matches VNCCS steps and updates during dragging a
           syncSettingsToWidget() { this.saves++; }
           clearInputHistoryMarker() {} requestRender() {}
           updateZoomResetButton() {}
+          isStagingActive() { return false; }
           getModelBase() { return this.settings.generation_mode; }
           roundToMultiple(value, grid) { return Math.round(value/grid)*grid; }
           ${methods}${hudMethod}

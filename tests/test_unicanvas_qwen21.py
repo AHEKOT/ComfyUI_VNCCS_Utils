@@ -53,7 +53,7 @@ def test_defaults_follow_qi21_recipe():
     assert defaults["sampler_name"] == "euler"
     assert defaults["scheduler"] == "simple"
     assert defaults["cfg"] == 1.0
-    assert defaults["denoise"] == 1.0
+    assert defaults["denoise"] == 0.75
     # ComfyUI core >= 0.37 loader semantics for the QI2.1 stack.
     assert defaults["model_loader"] == "diffusion_model"
     assert defaults["clip_type"] == "qwen_image"
@@ -66,7 +66,7 @@ def test_defaults_follow_qi21_recipe():
     (2 ** 0.5, 1792, 1184, (1792, 1184)),
     (2 ** 0.5, 1776, 1184, (1792, 1184)),  # Older input rounded the width to 8.
 ])
-@pytest.mark.parametrize("mode", ["img2img", "inpaint", "outpaint"])
+@pytest.mark.parametrize("mode", ["img2img", "outpaint"])
 def test_canvas_reference_keeps_its_size_and_sampler_matches_encoder_rounding(monkeypatch, scale, width, height, latent_size, mode):
     from types import SimpleNamespace
     from nodes.unicanvas.models import qwen_image21
@@ -149,7 +149,7 @@ def test_reference_wiring_slots_and_prompt():
     assert text == "edit"
 
 
-@pytest.mark.parametrize("mode", ["img2img", "inpaint", "outpaint"])
+@pytest.mark.parametrize("mode", ["img2img", "outpaint"])
 def test_prepare_reference_conditioning_wires_slots_and_preserves_user_prompt(monkeypatch, mode):
     from nodes.unicanvas.models import qwen_image21
 
@@ -206,24 +206,21 @@ def test_prepare_reference_conditioning_wires_slots_and_preserves_user_prompt(mo
 
 
 @pytest.mark.parametrize("connected", [(), (1, 3), tuple(range(1, 11))])
-def test_inpaint_appends_marked_copy_after_connected_references(monkeypatch, connected):
+@pytest.mark.parametrize("use_layers", [True, False])
+def test_inpaint_keeps_upload_slots_and_appends_clean_canvas(monkeypatch, connected, use_layers):
     from nodes.unicanvas.models import qwen_image21
 
     working = torch.rand(1, 64, 96, 4)
-    guide = working.clone()
-    guide[:, 18:33, 50:67, :3] = torch.tensor([1.0, 143 / 255, 163 / 255])
     references = {f"reference_image_{index}": torch.full((1, 64, 96, 3), index / 10) for index in connected}
     settings = {
-        "draw_mode": "inpaint", "edit_use_layers_as_reference": False,
-        "_qwen21_clip": "CLIP", "_qwen21_marked_reference": guide,
-        "_qwen21_prompt": "Borrow the shirt from <image2>." if connected else "Make the shirt red.",
+        "draw_mode": "inpaint", "edit_use_layers_as_reference": use_layers,
+        "_qwen21_clip": "CLIP",
+        "_qwen21_prompt": "Borrow the shirt from <image1>." if connected else "Make the shirt red.",
         "_external": {"references": references},
     }
     calls = []
 
     def call_comfy_node(name, **kwargs):
-        if name == "ImageScale":
-            return (kwargs["image"],)
         calls.append((name, kwargs))
         return ("POS", "NEG")
 
@@ -232,16 +229,12 @@ def test_inpaint_appends_marked_copy_after_connected_references(monkeypatch, con
     assert module.prepare_reference_conditioning(None, None, object(), working, settings) == ("POS", "NEG")
     (name, encoded), = calls
     assert name == "TextEncodeQwenImage21"
-    guide_slot = len(connected) + 2
-    assert list(encoded["images"]) == [f"image_{number}" for number in range(1, guide_slot + 1)]
-    for image, expected in zip(encoded["images"].values(), (working, *references.values(), guide), strict=True):
+    expected_images = [*references.values(), *([working] if use_layers else [])]
+    assert list(encoded["images"]) == [f"image_{number}" for number in range(1, len(expected_images) + 1)]
+    for image, expected in zip(encoded["images"].values(), expected_images, strict=True):
         assert torch.equal(image, expected)
-    assert encoded["prompt"] == (
-        f"{settings['_qwen21_prompt']}\n"
-        f"Apply this edit to <image1> in the area highlighted in pink in <image{guide_slot}>. "
-        "Preserve the rest of <image1>."
-    )
-    assert encoded["resolution"] == 0
+    assert encoded["prompt"] == settings["_qwen21_prompt"]
+    assert encoded["resolution"] == 1024
 
 
 def test_prepare_reference_conditioning_txt2img_scales_external_reference(monkeypatch):
@@ -281,20 +274,138 @@ def test_encode_prompt_collects_positive_then_negative():
     assert gen_settings["_qwen21_clip"] == "CLIP"
 
 
-@pytest.mark.parametrize("mode", ["txt2img", "img2img", "inpaint", "outpaint"])
+@pytest.mark.parametrize("mode", ["txt2img", "img2img", "outpaint"])
 @pytest.mark.parametrize("use_layers", [True, False])
-def test_every_mode_samples_empty_latent_at_full_denoise(mode, use_layers):
+def test_non_inpaint_modes_sample_empty_latent_at_full_denoise(mode, use_layers):
     from types import SimpleNamespace
     from nodes.unicanvas.draw_request import DrawRequest
 
     request = DrawRequest.from_payload({"mode": mode, "settings": {
         "generation_mode": "qwen_image21", "denoise": 0.3, "edit_use_layers_as_reference": use_layers,
     }})
-    assert request.denoise == 1.0
     ctx = SimpleNamespace(settings=request.settings, width=1024, height=768, mode=mode, denoise=request.denoise, draw_id="empty")
     latent = request.module.prepare_generation_latent(ctx)
+    assert ctx.denoise == 1.0
     assert latent["samples"].shape == (1, 4, 96, 128)
     assert torch.count_nonzero(latent["samples"]) == 0
+
+
+@pytest.mark.parametrize("variant", ["base", "viggle", "official"])
+def test_inpaint_draw_encodes_source_and_passes_mask_to_euler(monkeypatch, variant):
+    from types import SimpleNamespace
+
+    from PIL import Image
+    from nodes.unicanvas import draw, draw_pipeline
+    from nodes.unicanvas.imaging import _encode_png_data_url
+    from nodes.unicanvas.models import qwen_image21
+    from nodes.unicanvas.models.qwen_image21_inpaint import Qwen21InpaintSampler
+    from nodes.unicanvas.models.qwen_image21_viggle import VIGGLE_TURBO_MARKER
+
+    viggle = variant == "viggle"
+    model = SimpleNamespace(model_options={"transformer_options": {VIGGLE_TURBO_MARKER: viggle}})
+    original = Image.new("RGBA", (80, 64), (20, 40, 60, 255))
+    original.paste((60, 80, 100, 255), (16, 16, 48, 48))
+    mask = Image.new("L", (80, 64), 0)
+    mask.paste(255, (16, 16, 48, 48))
+    calls = {}
+    monkeypatch.setattr(draw_pipeline, "_load_generation_assets", lambda settings: (model, "CLIP", "VAE"))
+    monkeypatch.setattr(QwenImage21UniCanvasModule, "apply_loras", lambda self, model, clip, settings: (model, clip))
+    monkeypatch.setattr(qwen_image21, "_qwen21_sampling_model", lambda model: model)
+    monkeypatch.setattr(qwen_image21, "viggle_turbo_sigmas", lambda latent: torch.tensor([1, .9, .8, .7, .6, .5, 0]))
+    monkeypatch.setattr(draw_pipeline, "_save_temp_image", lambda image, prefix: {"size": image.size})
+
+    def native_node(name, **kwargs):
+        calls[name] = kwargs
+        if name == "TextEncodeQwenImage21":
+            return "POS", "NEG"
+        if name == "SamplerCustomAdvanced":
+            return (dict(kwargs["latent_image"]),)
+        return (name,)
+
+    def encode_source(vae, image, mask, grow_mask_by, draw_id):
+        assert vae == "VAE" and mask is None and grow_mask_by == 0
+        assert image.shape == (1, 64, 64, 3)
+        torch.testing.assert_close(image[0, 32, 22], torch.tensor([60, 80, 100]) / 255)
+        return {"samples": torch.ones(1, 64, 4, 4)}
+
+    monkeypatch.setattr(qwen_image21, "_call_comfy_node", native_node)
+    monkeypatch.setattr(qwen_image21, "_encode_source_latent", encode_source)
+    monkeypatch.setattr(QwenImage21UniCanvasModule, "decode_samples",
+                        lambda self, vae, latent, settings: torch.ones(2, 64, 64, 4))
+
+    settings = {"generation_mode": "qwen_image21", "positive": "a red cup", "batch_size": 2,
+                "denoise": 0.9, "qwen21_inpaint_denoise": 0.3, "steps": 6 if viggle else 8,
+                "cfg": 3.0 if variant == "base" else 1.0, "mask_blur": 0, "canvas_coherence_edge_size": 0}
+    if variant == "official":
+        settings["diffusion_model_name"] = "Qwen/qwen_image_2.1_turbo_int8_convrot.safetensors"
+    result = draw._run_unicanvas_draw({
+        "mode": "inpaint", "image": _encode_png_data_url(original), "mask": _encode_png_data_url(mask),
+        "settings": settings,
+    })
+    assert result["task"] == "inpaint" and len(result["images"]) == 2
+    assert result["mask"]["size"] == (80, 64)
+    (reference,) = calls["TextEncodeQwenImage21"]["images"].values()
+    assert reference.shape == (1, 64, 80, 4)
+    torch.testing.assert_close(reference[0, 32, 24], torch.tensor([60, 80, 100, 255]) / 255)
+    assert calls["TextEncodeQwenImage21"]["prompt"] == "a red cup"
+    sampling = calls["SamplerCustomAdvanced"]
+    assert isinstance(sampling["sampler"], Qwen21InpaintSampler)
+    assert sampling["latent_image"]["samples"].shape == (2, 64, 4, 4)
+    assert sampling["latent_image"]["noise_mask"].shape == (2, 8, 8)
+    if variant == "official":
+        assert calls["BasicGuider"]["conditioning"] == "POS"
+        torch.testing.assert_close(sampling["sigmas"], torch.tensor([1, .978453, .95418, .926626, .89508, .845148, .704534, .414568, 0]))
+    elif viggle:
+        assert calls["BasicGuider"]["conditioning"] == "POS"
+        torch.testing.assert_close(sampling["sigmas"], torch.tensor([1, .9, .8, .7, .6, .5, 0]))
+    else:
+        assert calls["CFGGuider"]["cfg"] == 3.0
+        assert len(sampling["sigmas"]) == 9
+        assert sampling["sigmas"][0].item() == 1.0
+        assert sampling["sigmas"][-2].item() == pytest.approx(0.02)
+
+
+def test_official_turbo_inpaint_uses_loaded_checkpoint_path_and_full_schedule():
+    from types import SimpleNamespace
+
+    from nodes.unicanvas.models.qwen_image21 import _uses_official_turbo_checkpoint
+    from nodes.unicanvas.models.qwen_image21_inpaint import official_turbo_inpaint_sigmas
+
+    model = SimpleNamespace(cached_patcher_init=(object(), (r"E:\models\Qwen-Image-2.1-Turbo-BF16.safetensors", {})))
+    assert _uses_official_turbo_checkpoint(model, {"model_loader": "external"})
+    model.cached_patcher_init = (object(), ("E:/models/qwen_image_2.1_int8_convrot.safetensors", {}))
+    assert not _uses_official_turbo_checkpoint(model, {
+        "model_loader": "external", "diffusion_model_name": "qwen_image_2.1_turbo_int8_convrot.safetensors",
+    })
+    torch.testing.assert_close(official_turbo_inpaint_sigmas(8), torch.tensor([
+        1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0.0,
+    ]))
+
+
+def test_inpaint_euler_restores_original_noise_trajectory_and_releases_edge_late():
+    from nodes.unicanvas.models.qwen_image21_inpaint import Qwen21InpaintSampler
+
+    source = torch.tensor([[[[0.2, 0.2, 0.2]]]])
+    noise = torch.tensor([[[[0.8, 0.8, 0.8]]]])
+    mask = torch.tensor([[[[1.0, 0.35, 0.0]]]])
+    inputs = []
+    progress = []
+
+    def predict(x, sigma):
+        inputs.append(x.clone())
+        return x + sigma * 2
+
+    out = Qwen21InpaintSampler().sample(
+        predict, torch.tensor([1.0, 0.7, 0.2, 0.0]), {},
+        lambda index, _x0, x, total: progress.append((index, total, x.clone())),
+        noise, source, mask,
+    )
+    torch.testing.assert_close(inputs[0].flatten(), torch.tensor([0.8, 0.8, 0.8]))
+    torch.testing.assert_close(inputs[1].flatten(), torch.tensor([1.4, 0.62, 0.62]))
+    torch.testing.assert_close(inputs[2].flatten(), torch.tensor([2.4, 1.62, 0.32]))
+    torch.testing.assert_close(out.flatten(), torch.tensor([2.8, 2.02, 0.2]))
+    assert [(index, total) for index, total, _ in progress] == [(0, 3), (1, 3), (2, 3)]
+    torch.testing.assert_close(progress[-1][2], out)
 
 
 @pytest.mark.parametrize("pixels", [0.0, 0.5])
