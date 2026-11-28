@@ -81,40 +81,42 @@ def test_diffusion_crop_and_stitch_remains_an_explicit_option(monkeypatch):
 
 
 @pytest.mark.parametrize("use_layers", [True, False])
-def test_qwen_inpaint_keeps_bbox_geometry_and_applies_only_the_mask(use_layers, monkeypatch):
+@pytest.mark.parametrize("canvas_scale", [1, 2])
+def test_qwen_inpaint_keeps_bbox_geometry_and_limits_the_paste_edge(use_layers, canvas_scale, monkeypatch):
     # Old canvases saved crop=True by default; edit models must still use the full bbox.
     pipeline, mask = _inpaint_pipeline("qwen_image21", {
         crop_stitch.CROP_SETTING: True, "edit_use_layers_as_reference": use_layers,
         "_qwen21_clip": "clip", "_qwen21_prompt": "girl in forest",
     })
     ctx, module = pipeline.ctx, pipeline.module
-    monkeypatch.setattr(draw_pipeline, "_decode_data_url", lambda image, mode: mask)
+    ctx.output_size = tuple(side * canvas_scale for side in mask.size)
+    canvas_mask = mask.resize(ctx.output_size, Image.Resampling.NEAREST)
+    monkeypatch.setattr(draw_pipeline, "_decode_data_url", lambda image, mode: canvas_mask)
     pipeline.crop_to_mask()
     assert ctx.crop_plan is None
     monkeypatch.setattr(draw_pipeline, "_pil_to_image_tensor", lambda image: np.asarray(image)[None])
+    monkeypatch.setattr(draw_pipeline, "_pil_to_mask_tensor", lambda image: np.asarray(image)[None])
     monkeypatch.setattr("nodes.unicanvas.models.qwen_image21._pil_rgba_to_image_tensor", lambda image: np.asarray(image)[None])
-    ctx.mask_image = mask
-    module.on_mask_prepared(ctx)
+    pipeline.prepare_mask()
     pipeline.prepare_inputs()
     seen = {}
-    empty = {"samples": np.zeros((1, 4, 48, 64))}
     def encode(self, **kwargs):
         seen.update(kwargs)
         return [], []
-    def create_empty_latent(self, width, height, settings, draw_id):
-        assert (width, height) == mask.size
-        return empty
     monkeypatch.setattr(type(module), "_encode_qi21", encode)
     monkeypatch.setattr(type(module), "_prepare_qi21_condition_image", lambda self, image: image)
-    monkeypatch.setattr(type(module), "create_empty_latent", create_empty_latent)
     module.prepare_reference_conditioning([], [], object(), ctx.reference_image_tensor, ctx.settings)
-    assert module.prepare_generation_latent(ctx) is empty
-    assert ctx.denoise == 1.0
     assert seen["resolution"] == 0
-    assert seen["images"][1].shape == (1, 384, 512, 3)
-    assert tuple(seen["images"][1][0, 80, 225]) == (128, 128, 128)
+    original = np.asarray(ctx.source_rgba)
+    assert np.array_equal(seen["images"][1][0], original)
+    guide = seen["images"][2][0]
+    assert guide.shape == original.shape == (384, 512, 4)
+    assert tuple(guide[80, 225]) == (122, 68, 211, 255)
+    assert tuple(guide[80, 210]) == (0, 0, 255, 255)
+    if canvas_scale == 1:
+        selected = np.asarray(mask.getchannel("A")) > 0
+        assert np.array_equal(np.any(guide != original, axis=2), selected)
     assert ctx.settings["edit_use_layers_as_reference"] is use_layers, "The next draw's preference is unchanged"
-    ctx.mask_image, ctx.paste_mask_image = mask, mask.getchannel("A")
     generated = Image.new("RGBA", mask.size, (0, 255, 0, 255))
     generated.paste((255, 0, 0, 255), (220, 70, 240, 102))
     ctx.result_images = [generated]
@@ -129,9 +131,13 @@ def test_qwen_inpaint_keeps_bbox_geometry_and_applies_only_the_mask(use_layers, 
     monkeypatch.setattr(draw_pipeline.torch, "cat", np.concatenate, raising=False)
     result = pipeline.save_result()
     assert (result["inference_width"], result["inference_height"]) == mask.size
-    assert saved[0] is generated and saved[1].size == mask.size
+    assert saved[0].size == saved[1].size == ctx.output_size
+    left, top, right, bottom = canvas_mask.getbbox()
+    assert saved[1].getbbox() == (left - 8, top - 8, right + 8, bottom + 8)
+    y = 80 * canvas_scale
+    assert 255 == saved[1].getpixel((left, y)) > saved[1].getpixel((left - 1, y)) > saved[1].getpixel((left - 8, y)) > 0
     pixels = result["tensor"][0]
-    assert tuple(pixels[80, 225]) == (255, 0, 0, 255), "generated pixels keep bbox coordinates"
-    assert tuple(pixels[80, 260]) == (0, 255, 0, 255)
-    outside = np.asarray(mask.getchannel("A")) == 0
-    assert np.array_equal(pixels[outside], np.asarray(ctx.source_rgba)[outside])
+    assert tuple(pixels[y, 225 * canvas_scale]) == (255, 0, 0, 255), "generated pixels keep bbox coordinates"
+    assert tuple(pixels[y, 260 * canvas_scale]) == (0, 255, 0, 255)
+    outside = np.asarray(saved[1]) == 0
+    assert np.all(pixels[outside] == (0, 0, 255, 255))

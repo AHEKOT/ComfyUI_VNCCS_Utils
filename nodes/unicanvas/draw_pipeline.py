@@ -33,7 +33,7 @@ from .imaging import (
 from .latents import _repeat_conditioning_batch, _repeat_latent_batch
 from .loaders import _load_generation_assets
 from .locks import _COMFY_MODEL_OP_LOCK
-from .masking import _combine_mask_with_source_alpha, _make_gradient_denoise_mask, _make_gradient_paste_mask
+from .masking import _combine_mask_with_source_alpha
 from .performance import apply_step_cache, performance_label, step_cache_skip_reason
 from .progress import _set_draw_progress, interrupt_types, set_interrupt
 from .prompt_enhance import _release_generation_state, apply_auto_enhance
@@ -274,21 +274,20 @@ class ImageDrawPipeline:
         if ctx.mode not in MASKED_MODES:
             _uc_log(ctx.draw_id, "mask skipped", {"reason": f"mode is {ctx.mode}"})
             return
-        mask_image = ctx.cropped_mask_rgba if ctx.cropped_mask_rgba is not None else _decode_data_url(str(request.payload.get("mask") or ""), "RGBA")
+        original_mask = ctx.cropped_mask_rgba if ctx.cropped_mask_rgba is not None else _decode_data_url(str(request.payload.get("mask") or ""), "RGBA")
+        mask_image = original_mask
         if mask_image.size != ctx.source.size:
             _uc_log(ctx.draw_id, "mask resized to source size", {"from": mask_image.size, "to": ctx.source.size})
             mask_image = mask_image.resize(ctx.source.size, Image.Resampling.BILINEAR)
         if ctx.mode == "outpaint":
             mask_image = _combine_mask_with_source_alpha(mask_image, ctx.source_rgba)
-        denoise_mask_image, expanded_mask_area = _make_gradient_denoise_mask(mask_image, request.coherence_edge_size, ctx.draw_id)
-        ctx.paste_mask_image = _make_gradient_paste_mask(expanded_mask_area, request.mask_blur, ctx.draw_id)
+        denoise_mask_image, ctx.paste_mask_image = self.module.prepare_masks(ctx, mask_image, original_mask)
         if ctx.mode == "outpaint":
             ctx.source = ctx.reference_source = self.module.prepare_outpaint_reference_image(ctx.source_rgba, mask_image, ctx.draw_id)
         ctx.mask_image = mask_image
         ctx.mask = _pil_to_mask_tensor(denoise_mask_image)
         if float(ctx.mask.sum().item()) <= 0.0:
             self.drop_empty_mask()
-        self.module.on_mask_prepared(ctx)
         if ctx.mask_image is not None and debug_enabled():
             self.log_mask_debug()
 

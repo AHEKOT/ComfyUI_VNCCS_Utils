@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
 import torch
-from PIL import Image
+from PIL import Image, ImageChops, ImageFilter
 
 from ..comfy_bridge import _call_comfy_node
 from ..debug import _conditioning_debug, _latent_debug, _uc_log
@@ -78,7 +78,7 @@ QWEN21_TURBO_STEPS = 6
 QWEN_IMAGE21_DEFAULTS["qwen_lora_name"] = QWEN21_TURBO_LORA_NAME
 
 # AusBoss QI2.1 outpaint LoRA v2 (https://huggingface.co/ausboss/Qwen-Image-2.1-Outpaint-LoRA):
-# trained on canvases padded with flat gray #808080. Masked edits use the same hole-filling flow.
+# trained on canvases padded with flat gray #808080.
 QWEN21_OUTPAINT_LORA_REPO_ID = "ausboss/Qwen-Image-2.1-Outpaint-LoRA"
 QWEN21_OUTPAINT_LORA_REVISION = "449336db42ff074aee970ba0facc0ac0feb77863"
 QWEN21_OUTPAINT_LORA_FILENAME = "qwen-image-2.1-outpaint-v2.safetensors"
@@ -86,6 +86,9 @@ QWEN21_OUTPAINT_LORA_NAME = f"ausboss/{QWEN21_OUTPAINT_LORA_FILENAME}"
 QWEN21_OUTPAINT_FILL = (128, 128, 128)
 QWEN21_OUTPAINT_INSTRUCTION = "Outpaint the image: replace the solid gray areas with a seamless continuation of the scene, keeping the existing picture unchanged."
 QWEN_IMAGE21_DEFAULTS["qwen21_outpaint_lora_name"] = QWEN21_OUTPAINT_LORA_NAME
+# Match MASK_OVERLAY_COLOR in the UniCanvas viewport.
+QWEN21_MASK_OVERLAY_COLOR = (255, 143, 163)
+QWEN21_MASK_OVERLAY_OPACITY = 0.48
 
 QWEN21_POSE_LORA_REPO_ID = "MIUProject/VNCCS_PoseStudio_QI2.1"
 QWEN21_POSE_LORA_REVISION = "7bec8407e327be44d0b5dd75adb43341fe6919a4"
@@ -195,11 +198,10 @@ QWEN_IMAGE21_EDIT_PROMPT_GUIDE = PromptGuide(
 class QwenImage21UniCanvasModule(UniCanvasModelModule):
     """UniCanvas adapter for Qwen-Image-2.1 (RGBA by default).
 
-    Every draw starts from an empty latent at full denoise. Canvas edits use
-    the encoder's latent so references and sampling share their geometry.
-    Inpaint and outpaint fill gray holes and apply masks only when pasting back.
+    Draws start from an empty latent at full denoise. Inpaint uses the original
+    canvas and a pink-marked copy as references. Outpaint fills gray holes.
     Connected references are numbered consecutively, with the working area
-    first when enabled and present. The user's prompt is unchanged.
+    first when enabled and present.
     The decoded alpha channel is preserved without additional
     transparency instructions or background flattening.
     """
@@ -245,6 +247,7 @@ class QwenImage21UniCanvasModule(UniCanvasModelModule):
 
     sampling_scratch_keys: ClassVar[tuple[str, ...]] = (
         "_qwen21_source_empty",
+        "_qwen21_marked_reference",
         "_qwen21_clip",
         "_qwen21_prompts",
         "_qwen21_prompt",
@@ -273,12 +276,12 @@ class QwenImage21UniCanvasModule(UniCanvasModelModule):
         LoraRequirement(
             name_setting="qwen21_outpaint_lora_name",
             strength_setting="qwen21_outpaint_lora_strength",
-            draw_modes=frozenset({"inpaint", "outpaint"}),
+            draw_modes=frozenset({"outpaint"}),
             require_positive_strength=True,
             clip_strength=0.0,
             resolver=lambda: resolve_qwen21_outpaint_lora(),
             resolve_match=QWEN21_OUTPAINT_LORA_NAME,
-            description="Qwen-Image-2.1 outpaint LoRA (AusBoss v2, masked edits, downloads on first use)",
+            description="Qwen-Image-2.1 outpaint LoRA (AusBoss v2, downloads on first use)",
         ),
         LoraRequirement(
             name_setting="qwen21_pose_lora_name",
@@ -310,12 +313,27 @@ class QwenImage21UniCanvasModule(UniCanvasModelModule):
 
     def prepare_masked_inputs(self, ctx) -> None:
         ctx.settings["_qwen21_source_empty"] = ctx.source_empty
-        if not ctx.pose_images and ctx.mode not in {"inpaint", "outpaint"}:
+        if not ctx.pose_images and ctx.mode != "outpaint":
             ctx.reference_image_tensor = _pil_rgba_to_image_tensor(ctx.source_rgba)
+        if ctx.mode == "inpaint":
+            alpha = _pil_to_mask_image(ctx.mask_image).point(lambda value: round(value * QWEN21_MASK_OVERLAY_OPACITY))
+            overlay = Image.new("RGBA", ctx.source_rgba.size, QWEN21_MASK_OVERLAY_COLOR)
+            overlay.putalpha(alpha)
+            annotated = Image.alpha_composite(ctx.source_rgba, overlay)
+            ctx.settings["_qwen21_marked_reference"] = _pil_rgba_to_image_tensor(annotated)
 
-    def on_mask_prepared(self, ctx) -> None:
-        if ctx.mode == "inpaint" and ctx.mask_image is not None:
-            ctx.source = ctx.reference_source = self.prepare_outpaint_reference_image(ctx.source_rgba, ctx.mask_image, ctx.draw_id)
+    def prepare_masks(self, ctx, mask_image: Image.Image, original_mask: Image.Image) -> tuple[Image.Image, Image.Image]:
+        if ctx.mode != "inpaint":
+            return super().prepare_masks(ctx, mask_image, original_mask)
+        guide = _pil_to_mask_image(mask_image).point(lambda value: 255 if value > 8 else 0)
+        paste = _pil_to_mask_image(original_mask).point(lambda value: value if value > 8 else 0)
+        if paste.size != ctx.output_size:
+            paste = paste.resize(ctx.output_size, Image.Resampling.NEAREST)
+        if not guide.getbbox() and paste.getbbox():
+            raise ValueError("The mask is too small at this inference size. Increase Inference scale.")
+        # Feather at canvas resolution so inference scaling cannot widen the seam.
+        feather = paste.filter(ImageFilter.BoxBlur(8))
+        return guide, ImageChops.lighter(paste, feather)
 
     def prepare_pose_edit(self, ctx) -> None:
         super().prepare_pose_edit(ctx)
@@ -324,7 +342,7 @@ class QwenImage21UniCanvasModule(UniCanvasModelModule):
     def on_masked_mode_dropped(self, ctx) -> None:
         # An empty outpaint mask turned the draw into img2img after the LoRAs were applied:
         # rebuild the model so the outpaint LoRA does not leak into the img2img run.
-        if self.lora_requirements[1].resolve({**ctx.settings, "draw_mode": "outpaint"}) is None:
+        if ctx.request.mode != "outpaint" or self.lora_requirements[1].resolve({**ctx.settings, "draw_mode": "outpaint"}) is None:
             return
         model, clip, _vae = _load_generation_assets(ctx.settings)
         ctx.model, ctx.clip = self.apply_loras(*self.clone_assets(model, clip), ctx.settings)
@@ -345,7 +363,6 @@ class QwenImage21UniCanvasModule(UniCanvasModelModule):
         return background.convert("RGB")
 
     def uses_edit_masked_latents(self, mode: str) -> bool:
-        # Masks apply only when pasting the generated pixels back into the canvas.
         return False
 
     def uses_differential_diffusion(self, mode: str) -> bool:
@@ -358,7 +375,7 @@ class QwenImage21UniCanvasModule(UniCanvasModelModule):
             return dict(enumerate(pose_images, start=1))
         settings = gen_settings or {}
         if settings.get("draw_mode") in {"inpaint", "outpaint"}:
-            # A masked edit needs the canvas with its hole, even when optional layer references are off.
+            # Masked edits always use the canvas as their first reference.
             settings = {**settings, "edit_use_layers_as_reference": True}
         slots = _reference_image_slots(image_tensor, settings)
         if (settings.get("draw_mode") == "txt2img" or settings.get("_qwen21_source_empty")) and settings.get("edit_use_layers_as_reference") is not False:
@@ -366,7 +383,7 @@ class QwenImage21UniCanvasModule(UniCanvasModelModule):
         return dict(enumerate(slots.values(), start=1))
 
     def assemble_instruction(self, prompt: str, slots, outpaint: bool = False, use_layers: bool = True) -> str:
-        """Masked edits use the outpaint LoRA's trigger followed by the user's instruction."""
+        """Outpaint uses the LoRA's trigger followed by the user's instruction."""
         prompt = str(prompt or "")
         if outpaint and not prompt.lstrip().lower().startswith("outpaint the image:"):
             return f"{QWEN21_OUTPAINT_INSTRUCTION} {prompt}".strip()
@@ -409,11 +426,21 @@ class QwenImage21UniCanvasModule(UniCanvasModelModule):
             raise RuntimeError("[VNCCS UniCanvas] Qwen-Image-2.1 requires a Qwen3-VL text encoder (CLIP).")
         slots = self.reference_image_slots(image_tensor, gen_settings)
         use_layers = gen_settings.get("edit_use_layers_as_reference") is not False
-        outpaint = str(gen_settings.get("draw_mode") or "") in {"inpaint", "outpaint"}
+        mode = gen_settings.get("draw_mode")
         pose_edit = bool(gen_settings.get("_pose_edit_images"))
         instruction = str(gen_settings.get("_qwen21_prompt") or "") if pose_edit else self.assemble_instruction(
-            gen_settings.get("_qwen21_prompt"), slots, outpaint=outpaint, use_layers=use_layers,
+            gen_settings.get("_qwen21_prompt"), slots, outpaint=mode == "outpaint", use_layers=use_layers,
         )
+        marked_slot = None
+        marked_reference = gen_settings.get("_qwen21_marked_reference") if mode == "inpaint" and not pose_edit else None
+        if marked_reference is not None:
+            marked_slot = len(slots) + 1
+            slots[marked_slot] = marked_reference
+            instruction = (
+                f"{instruction}\n"
+                f"Apply this edit to <image1> in the area highlighted in pink in <image{marked_slot}>. "
+                "Preserve the rest of <image1>."
+            )
         negative_prompt = str(gen_settings.get("_qwen21_negative_prompt") or "")
         condition_images = {slot: self._prepare_qi21_condition_image(tensor) for slot, tensor in slots.items()}
         if preserve_canvas_size and pose_edit:
@@ -421,7 +448,7 @@ class QwenImage21UniCanvasModule(UniCanvasModelModule):
         elif preserve_canvas_size and slots and slots.get(1) is image_tensor:
             # The encoder has one resolution for every slot, so scale only the extra references here.
             for slot, image in condition_images.items():
-                if slot == 1:
+                if slot == 1 or slot == marked_slot:
                     continue
                 height, width = image.shape[1:3]
                 ratio = math.sqrt(width / height)

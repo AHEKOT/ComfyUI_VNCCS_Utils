@@ -46,13 +46,15 @@ for (const [width, sidebarWidth, scale] of [[900, 280, 1], [1600, 336, 1], [1600
           constructor() {
             this.standalone = true; this.container = document.querySelector("#host"); this.stageWrap = document.querySelector(".vnccs-uc-stage-wrap");
             this.left = document.querySelector(".vnccs-uc-left");
+            this.bbox = { width:64, height:64 };
             this.settings = { generation_mode:"qwen_image21", steps:6, minimax_h3_steps:20, edit_use_layers_as_reference:true,
               edit_reference_images:["data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="] };
             ${inputListener}
           }
           _button(text, className, click, title) { const b = document.createElement("button"); b.type="button"; b.textContent=text; b.className=className; b.title=title || text; b.onclick=click; return b; }
           getModelBase() { return this.settings.generation_mode; }
-          getRasterContentInBboxStats() { return { nonzeroAlphaPixels:this.emptyCanvas ? 0 : 1 }; }
+          getRasterContentInBboxStats() { return { nonzeroAlphaPixels:this.emptyCanvas ? 0 : 4096 }; }
+          hasMaskContentInBbox() { return Boolean(this.maskedCanvas); }
           syncSettingsToWidget() { this.savedSettings = JSON.stringify(this.settings); } scheduleStateUpload() {} setStatus() {}
           ${sync}${refs}
         }
@@ -107,6 +109,11 @@ for (const [width, sidebarWidth, scale] of [[900, 280, 1], [1600, 336, 1], [1600
     await expect(dialog.getByRole("img")).toHaveAttribute("alt", "<image1>");
     await expect(dialog.locator(".vnccs-uc-refs-count")).toHaveText("1 / 4");
     await expect(dialog.locator(".vnccs-uc-refs-hint")).toContainText("Uploaded images start at image 1");
+    await page.evaluate(() => { widget.maskedCanvas = true; widget._vnccsRefsRender(); });
+    await expect(dialog.getByRole("img")).toHaveCount(1);
+    await expect(dialog.getByRole("img")).toHaveAttribute("alt", "<image2>");
+    await expect(dialog.locator(".vnccs-uc-refs-count")).toHaveText("2 / 5");
+    await expect(toggle).not.toBeChecked();
     await dialog.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
     const bounds = await page.evaluate(() => {
       const panel = document.querySelector("[data-edit-refs-popover]").getBoundingClientRect();

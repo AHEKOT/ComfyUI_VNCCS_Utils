@@ -200,22 +200,33 @@ test("sidebar polish: denoise field fits 0.65, preset picker shows a chevron, Lo
     assert.ok(/index > 0 \? `<button[^`]*lora-remove/.test(source), "the first row cannot be removed");
 });
 
-test("the generation box resizes on the model grid and keeps its movement steps", () => {
-    const grid = source.slice(source.indexOf("  getGridSize() {"), source.indexOf("  getOptimalDimension() {"));
-    const bbox = source.slice(source.indexOf("  bboxGridStep(event, moving) {"), source.indexOf("  onWheel(e) {"));
+test("the generation box uses pixel geometry independently of the model grid", () => {
+    const grid = source.slice(source.indexOf("  getGridSize() {"), source.indexOf("  syncInferenceControls("));
+    const bbox = source.slice(source.indexOf("  bboxGridStep(event) {"), source.indexOf("  onWheel(e) {"));
     const widget = runInNewContext(`new (class { ${grid}${bbox} })()`, { MOVE_SNAP_GRID_SIZE: 64 });
-    widget.dragStart = { bbox: { x: 3, y: 5, width: 128, height: 128 }, bboxHandle: "se" };
-    for (const [family, size] of [["qwen_image21", 160], ["sdxl", 152]]) {
+    widget.settings = { inference_scale: 1 };
+    const expected = { x: 3, y: 5, width: 1003, height: 757 };
+    for (const [family, modelStep] of [["qwen_image21", 32], ["sdxl", 8]]) {
         widget.getModelBase = () => family;
         widget.snapToGrid = false;
-        widget.resizeBbox({ x: 154, y: 156 }, {});
-        assert.deepEqual({ ...widget.bbox }, { x: 3, y: 5, width: size, height: size });
-        assert.equal(widget.bboxGridStep({}, true), 1);
+        widget.dragStart = { bbox: { ...expected, width: 1024, height: 1024 }, bboxHandle: "se" };
+        widget.resizeBbox({ x: 1006, y: 762 }, {});
+        assert.deepEqual({ ...widget.bbox }, expected);
+        assert.equal(widget.bboxGridStep({}), 1);
+        const inference = widget.getInferenceSize();
+        assert.equal(inference.width % modelStep, 0);
+        assert.equal(inference.height % modelStep, 0);
+
         widget.snapToGrid = true;
-        assert.equal(widget.bboxGridStep({}, true), 64);
-        assert.equal(widget.bboxGridStep({ ctrlKey: true }, true), 8);
-        widget.resizeBbox({ x: 154, y: 156 }, { metaKey: true });
-        assert.deepEqual({ ...widget.bbox }, { x: 3, y: 5, width: size, height: size });
+        widget.dragStart = { bbox: expected, bboxHandle: "w" };
+        for (const [event, step, width] of [[{}, 64, 1024], [{ ctrlKey: true }, 8, 1000], [{ metaKey: true }, 8, 1000]]) {
+            assert.equal(widget.bboxGridStep(event), step);
+            widget.resizeBbox({ x: 7, y: 330 }, event);
+            assert.deepEqual({ ...widget.bbox }, { x: 1006 - width, y: 5, width, height: 757 });
+        }
+        widget.dragStart = { bbox: expected, bboxHandle: "n" };
+        widget.resizeBbox({ x: 300, y: 747 }, {});
+        assert.deepEqual({ ...widget.bbox }, { x: 3, y: 698, width: 1003, height: 64 });
     }
 });
 

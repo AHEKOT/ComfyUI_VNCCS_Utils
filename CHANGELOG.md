@@ -1,3 +1,15 @@
+# Version 0.7.9
+
+## UniCanvas
+
+* **Qwen Edit 2.1 masked editing.** Qwen receives the original image from the generation box first, any user references next, and a copy of the original with the pink selection overlay last. UniCanvas appends the region instruction to the user's prompt and automatically refers to the overlay by its image number. The Outpaint LoRA is applied automatically only when extending the canvas.
+* **Masked result blending.** UniCanvas blends the result across an edge of up to 8 canvas pixels around the selection. Pixels beyond that edge stay intact at any inference scale. If the selection is too small for the working resolution, UniCanvas prompts you to increase **Inference Scale**.
+* **Pixel-precise generation box.** Move and resize the box in 1-pixel increments with **Snap to grid** off, in 64-pixel increments with it on, or in 8-pixel increments with Ctrl or Cmd while snapping. Inference dimensions still align to the model's grid.
+
+## Pose Studio
+
+* **SAM 3D Body shoulder alignment.** Pose import and mesh overlay fitting adjust the detected shoulder heights to match the target rig's proportions while preserving the captured shrug and the elbow and wrist targets.
+
 # Version 0.7.8
 
 ## Fixes
