@@ -270,7 +270,7 @@ test("a linked VNCSS Config hides model, family, turbo and LoRA controls and dri
         assert.ok(source.includes(`.vnccs-uc-config-linked ${part}`), `${part} must be hidden while linked`);
     }
     assert.ok(source.includes('panel.style.display = configLinked ? (panelMode === "custom" ? "" : "none")'), "only the cut-down Custom panel (inference scale) stays");
-    assert.match(source, /\.vnccs-uc-model-panel\.vnccs-uc-mode-only > :not\(\.vnccs-uc-infer-scale\)\s*\{ display:none; \}/);
+    assert.match(source, /\.vnccs-uc-model-panel\.vnccs-uc-mode-only > :not\(\.vnccs-uc-infer-scale, \.vnccs-uc-qwen21-cache\)\s*\{ display:none; \}/);
     const family = source.slice(source.indexOf("  syncConfigFamily() {"), source.indexOf("  syncConfigOverride() {"));
     assert.ok(family.includes("resolveConfigDrawSettings(") && family.includes("detectModuleForModelName("), "the family follows the config's model file");
     assert.ok(family.includes("forcedMode"), "a checkpoint config stays SDXL");
