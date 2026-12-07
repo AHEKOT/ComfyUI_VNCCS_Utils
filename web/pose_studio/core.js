@@ -6,6 +6,7 @@
 
 
 import { normalizeCaptureLens } from "./animation.mjs?v=20261105.1";
+import { normalizeSAMProjectionFrame } from "./characters.mjs?v=20261107.1";
 import { retargetSAMBody } from "./sam_retarget.mjs?v=20261207.2";
 
 // Determine the extension's base URL dynamically to support varied directory names
@@ -3981,6 +3982,9 @@ export class PoseViewerCore {
             this._nativeSAMPoseFrame = null;
             this._nativeSAMPoseBones = null;
             this.clearSAMMeshOverlay();
+        }
+        if (Object.hasOwn(pose.cameraParams || {}, "sam_projection")) {
+            this.setSAMProjectionCameraFrame(normalizeSAMProjectionFrame(pose.cameraParams.sam_projection));
         }
 
         this.requestRender();

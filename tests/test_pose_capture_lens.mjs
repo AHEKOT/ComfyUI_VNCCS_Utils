@@ -1163,6 +1163,34 @@ test("an applied SAM camera blocks Align Camera to View and keeps the stored vie
     assert.equal(findButton(scene, "Align Camera to View").disabled, false);
 });
 
+test("each pose tab keeps its SAM framing when selected or captured in a batch", () => {
+    const scene = lensScene();
+    const { w, viewer } = scene;
+    viewer.setSAMProjectionCameraFrame({ fov: 30, cameraPosition: { x: 1, y: 4, z: 35 }, projection_zoom: 0.8 });
+    w.applyCameraToViewer(true);
+    const firstCamera = cameraState(viewer);
+
+    w.addTab();
+    viewer.setSAMProjectionCameraFrame({ fov: 30, cameraPosition: { x: -2, y: 2, z: 26 }, projection_zoom: 0.7 });
+    w.exportParams.cam_zoom = 1.55;
+    w.exportParams.cam_offset_y = 1.01;
+    w.persistActivePoseCameraParams();
+    w.applyCameraToViewer(true);
+    const secondCamera = cameraState(viewer);
+
+    w.switchTab(0);
+    assertSameCamera(cameraState(viewer), firstCamera, "first tab preview");
+    w.switchTab(1);
+    assertSameCamera(cameraState(viewer), secondCamera, "second tab preview");
+
+    scene.renders.length = 0;
+    w.syncToNode(true, { executionCapture: true, skipCaptureUpload: true });
+    assert.equal(scene.renders.length, 2);
+    assertSameCamera(scene.renders[0], firstCamera, "first output");
+    assertSameCamera(scene.renders[1], secondCamera, "second output");
+    assertSameCamera(cameraState(viewer), secondCamera, "preview after output");
+});
+
 test("Ctrl+Shift+F aligns only while Pose Studio has the interaction focus", () => {
     const scene = lensScene();
     const { w, viewer, context } = scene;
