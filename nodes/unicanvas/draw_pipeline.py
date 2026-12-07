@@ -509,12 +509,8 @@ class ImageDrawPipeline:
                     patch = image.convert("RGBA")
                     patch.putalpha(ImageChops.multiply(patch.getchannel("A"), mask_to_save.convert("L")))
                     tensor_images.append(Image.alpha_composite(source, patch))
-            tensors = [
+            result["tensor"] = torch.cat([
                 (_pil_rgba_to_image_tensor(image) if image.mode == "RGBA" else _pil_to_image_tensor(image))
                 for image in tensor_images
-            ]
-            if self.module.sequential_images:
-                result["tensors"] = tensors
-            else:
-                result["tensor"] = torch.cat(tensors)
+            ])
         return result

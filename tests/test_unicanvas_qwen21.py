@@ -361,8 +361,8 @@ def test_inpaint_draw_encodes_source_and_passes_mask_to_euler(monkeypatch, varia
     })
     assert result["task"] == "inpaint" and len(result["images"]) == 2
     assert result["mask"]["size"] == (80, 64)
-    assert [image.shape for image in result["tensors"]] == [(1, 64, 80, 4)] * 2
-    assert [float(image[0, 24, 24, 0]) for image in result["tensors"]] == pytest.approx([0.4, 0.8])
+    assert result["tensor"].shape == (2, 64, 80, 4)
+    assert result["tensor"][:, 24, 24, 0].tolist() == pytest.approx([0.4, 0.8])
     assert calls["QwenImage21Cache"] == {
         "model": model,
         "device": "cpu" if variant == "base" else "auto",
@@ -392,20 +392,20 @@ def test_inpaint_draw_encodes_source_and_passes_mask_to_euler(monkeypatch, varia
         assert sampling["sigmas"][-2].item() == pytest.approx(0.02)
 
 
-def test_qi21_queued_output_is_a_comfy_image_list(monkeypatch):
+def test_qi21_queued_output_is_one_comfy_image_batch(monkeypatch):
     from nodes.unicanvas import node
 
-    tensors = [torch.zeros(1, 8, 8, 4), torch.ones(1, 8, 8, 4)]
+    batch = torch.stack([torch.zeros(8, 8, 4), torch.ones(8, 8, 4)])
     monkeypatch.setattr(node, "_load_unicanvas_state", lambda state: {
         "settings": {"generation_mode": "qwen_image21", "queued_draw": {"mode": "txt2img"}},
     })
-    monkeypatch.setattr(node, "_run_unicanvas_draw", lambda payload: {"tensors": tensors})
+    monkeypatch.setattr(node, "_run_unicanvas_draw", lambda payload: {"tensor": batch})
     monkeypatch.setattr(node, "_store_draw_result", lambda *args: None)
 
     canvas = node.VNCCS_UniCanvas()
-    assert canvas.OUTPUT_IS_LIST == (True,)
+    assert not getattr(canvas, "OUTPUT_IS_LIST", (False,))[0]
     (images,) = canvas.export_state(config={})
-    assert images is tensors
+    assert images is batch
 
 
 def test_official_turbo_inpaint_uses_loaded_checkpoint_path_and_full_schedule():

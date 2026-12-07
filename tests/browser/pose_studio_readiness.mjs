@@ -236,6 +236,28 @@ try {
                     assert.deepEqual(await geometry(page), before, "settings does not move panels");
                 }
             }
+            if (scenario === "plain") {
+                const banner = page.locator(".vnccs-ps-sam-cam-banner");
+                const bounds = await geometry(page);
+                await page.evaluate(() => {
+                    widget.switchTab(0);
+                    widget.exportParams.samApplyCamera = true;
+                    widget.applyLibrarySAMProjection({ fov: 48, cameraPosition: { x: 0, y: 8, z: 38 } });
+                    widget.switchTab(1);
+                    widget.switchTab(0);
+                });
+                assert.match(await banner.innerText(), /SAM Camera Applied/);
+                assert.equal(await page.evaluate(() => widget.exportWidgets.cam_fov_deg.disabled), true);
+                await banner.click();
+                await page.evaluate(() => { widget.switchTab(1); widget.switchTab(0); });
+                assert.match(await banner.innerText(), /SAM Camera \(paused\)/);
+                assert.equal(await page.evaluate(() => widget.exportWidgets.cam_fov_deg.disabled), false);
+                await banner.click();
+                assert.equal(await page.evaluate(() => widget.viewer.captureCamera.fov), 48);
+                assert.deepEqual(await geometry(page), bounds, "SAM camera controls do not move panels");
+                await page.locator("#host").screenshot({ path: join(output, "after-sam-camera.png") });
+                report.push({ scenario: "SAM camera restored by pose tab", bounds });
+            }
             assert.deepEqual(consoleErrors, []);
         }
         await page.evaluate(() => node.onRemoved());

@@ -94,7 +94,7 @@ import {
     serializeAnimationStateSnapshot,
     setCharacterTransformKeyframe,
     setTrackKeyframeFromEuler,
-} from "./pose_studio/animation.mjs?v=20261107.1";
+} from "./pose_studio/animation.mjs?v=20261207.1";
 
 const VNCCS_POSE_MORPH_WORKER_URL = new URL("./pose_studio/morph_worker.js?v=20261207.1", import.meta.url);
 let VNCCS_SHARED_MORPH_WORKER = null;
@@ -5049,6 +5049,22 @@ class PoseStudioWidget {
         return true;
     }
 
+    rememberPoseImageSize(width, height) {
+        this._lastPoseImageSize = {
+            width, height, characterId: this.activeCharacterId, tab: this.activeTab, token: this._libraryLoadToken,
+        };
+    }
+
+    setCaptureImageSize(enabled) {
+        this.exportParams.capture_image_size = enabled;
+        const last = this._lastPoseImageSize;
+        const ownedByActivePose = last?.characterId === this.activeCharacterId && last?.tab === this.activeTab
+            && last?.token === this._libraryLoadToken;
+        const imageSize = this.poses[this.activeTab]?.samSource?.image_size ?? (ownedByActivePose ? last : null);
+        const resized = !!imageSize && this.applyCapturedImageSize(imageSize.width, imageSize.height);
+        this.syncToNode(resized, { skipCapture: !resized });
+    }
+
     refreshPoseManagerControls() {
         if (this.managerAutoAnalyzeCheckbox) {
             this.managerAutoAnalyzeCheckbox.checked = this.exportParams.manager_auto_analyze_proportions !== false;
@@ -5663,6 +5679,7 @@ class PoseStudioWidget {
         if (this.viewer?.isInitialized?.()) {
             if (normalized === "animation") {
                 this.applyAnimationFrame(this.animationState.currentFrame, { transient: true });
+                this.restoreSAMCameraControls(null);
                 this.animationTimeline?.notifyActiveTrack?.(
                     this.viewer?.selectedBone?.name || MODEL_ROTATION_TRACK,
                     { reveal: true },
@@ -5670,8 +5687,10 @@ class PoseStudioWidget {
             } else {
                 this.restoreActivePoseCameraParams({ updateViewer: false });
                 this._applyingAnimationPose = true;
+                this.viewer.setSAMProjectionCameraFrame(null);
                 this.viewer.setPose(this.poses[this.activeTab] || {}, true);
                 this._applyingAnimationPose = false;
+                this.restoreSAMCameraControls();
                 this.updateCharacterScene({ poseIndex: this.activeTab });
                 this.updateRotationSliders();
             }
@@ -6819,6 +6838,7 @@ class PoseStudioWidget {
             }
             if (transform) {
                 pose.cameraParams = {
+                    ...pose.cameraParams,
                     ...this.cameraParamsForPose(pose, character),
                     offset_x: transform.x,
                     offset_y: transform.y,
@@ -7103,15 +7123,18 @@ class PoseStudioWidget {
             this.viewer?.removePassiveCharacter?.(target.id);
 
             const pose = this.characterPoseForScene(target);
+            this.viewer?.setActiveCharacterAppearance?.({
+                color: target.color,
+                transform: target.transform,
+            });
+            const imageMode = !this.isAnimationMode();
+            if (imageMode) this.viewer?.setSAMProjectionCameraFrame?.(null);
             this.viewer?.setPose?.(pose, true);
             if (this.viewer) {
                 this.viewer.history = [];
                 this.viewer.future = [];
             }
-            this.viewer?.setActiveCharacterAppearance?.({
-                color: target.color,
-                transform: target.transform,
-            });
+            if (imageMode) this.restoreSAMCameraControls();
             this.animationTimeline?.setState(this.animationState);
             this.resetAnimationHistory();
             this.syncPromptFieldToActiveTab();
@@ -7427,6 +7450,7 @@ class PoseStudioWidget {
                 const scenePose = sceneCharacter.poses[this.activeTab] || {};
                 const existing = this.cameraParamsForPose(scenePose, sceneCharacter);
                 scenePose.cameraParams = {
+                    ...scenePose.cameraParams,
                     ...existing,
                     yaw_deg: cameraParams.yaw_deg,
                     pitch_deg: cameraParams.pitch_deg,
@@ -7448,6 +7472,7 @@ class PoseStudioWidget {
     }
 
     currentCameraParams() {
+        const projection = normalizeSAMProjectionFrame(this.viewer?._samProjectionCameraFrame);
         return {
             offset_x: this.exportParams.cam_offset_x,
             offset_y: this.exportParams.cam_offset_y,
@@ -7456,7 +7481,14 @@ class PoseStudioWidget {
             yaw_deg: this.exportParams.cam_yaw_deg || 0,
             pitch_deg: this.exportParams.cam_pitch_deg || 0,
             ...this.currentCaptureLens(),
-            sam_projection: normalizeSAMProjectionFrame(this.viewer?._samProjectionCameraFrame),
+            sam_projection: projection,
+            ...(this._samCamBannerVisible && this._samCamStoredProjectionFrame ? {
+                sam_camera: {
+                    frame: projection || this._samCamStoredProjectionFrame,
+                    before: this._samCamPreParams,
+                    applied: this._samCamStoredParams,
+                },
+            } : {}),
         };
     }
 
@@ -8090,6 +8122,7 @@ class PoseStudioWidget {
         }
 
         const originalPose = this.viewer.getPose();
+        const originalProjection = this.viewer._samProjectionCameraFrame || null;
         const originalLights = JSON.parse(JSON.stringify(this.lightParams || []));
         const w = this.exportParams.view_width || 1024;
         const h = this.exportParams.view_height || 1024;
@@ -8116,8 +8149,9 @@ class PoseStudioWidget {
                     pose,
                     this.getActiveCharacter(),
                 );
-                this.viewer.setPose(pose, true);
                 this.updateCharacterScene({ poseIndex: i });
+                this.viewer.setSAMProjectionCameraFrame(null);
+                this.viewer.setPose(pose, true);
                 this.viewer.setCaptureLens?.(poseCamera);
 
                 if (isOriginalLighting) {
@@ -8156,6 +8190,7 @@ class PoseStudioWidget {
             try {
                 this.viewer.setPose(originalPose, true);
                 this.updateCharacterScene({ poseIndex: this.activeTab });
+                this.viewer.setSAMProjectionCameraFrame(originalProjection);
                 this.viewer.updateLights(this.effectiveLights(originalLights));
                 // Per-card fitting temporarily moves the shared capture camera.
                 // Restore its neutral scene framing so opening Studio or applying a
@@ -8481,6 +8516,23 @@ class PoseStudioWidget {
         this._updateSAMCameraBanner();
     }
 
+    restoreSAMCameraControls(camera = this.poses[this.activeTab]?.cameraParams) {
+        const projection = normalizeSAMProjectionFrame(this.viewer?._samProjectionCameraFrame);
+        const saved = camera?.sam_camera;
+        this._samCamStoredProjectionFrame = projection || normalizeSAMProjectionFrame(saved?.frame);
+        this._samCameraModeActive = !!projection;
+        this._samCamDisplayActive = !!projection;
+        this._samCamBannerVisible = !!this._samCamStoredProjectionFrame;
+        const readParams = params => Object.fromEntries(
+            ["cam_zoom", "cam_offset_x", "cam_offset_y", "cam_yaw_deg", "cam_pitch_deg"].map(key => [
+                key, Number.isFinite(params?.[key]) ? params[key] : this.exportParams[key],
+            ]),
+        );
+        this._samCamPreParams = this._samCamBannerVisible ? readParams(saved?.before) : null;
+        this._samCamStoredParams = this._samCamBannerVisible ? readParams(saved?.applied) : null;
+        this._updateSAMCameraBanner();
+    }
+
     _updateSAMCameraBanner() {
         this.syncCaptureLensControls();
         if (!this._samCamBanner) return;
@@ -8514,6 +8566,8 @@ class PoseStudioWidget {
                 this.viewer?.setCameraParams(this.currentCameraParams());
             }
         } else {
+            this._samCamStoredProjectionFrame = normalizeSAMProjectionFrame(this.viewer?._samProjectionCameraFrame)
+                || this._samCamStoredProjectionFrame;
             this.viewer?.setSAMProjectionCameraFrame?.(null);
             this._samCameraModeActive = false;
             if (this._samCamPreParams) {
@@ -10043,6 +10097,7 @@ class PoseStudioWidget {
             this.setExportCaptureLens(camera);
             if (character && context?.transform) character.transform = { ...context.transform };
             if (character && camera.offset_z != null) character.transform.z = camera.offset_z;
+            this.restoreSAMCameraControls(camera);
             this.persistActivePoseCameraParams();
             this.applyCameraToViewer(false);
             this.viewer.restoreEditorLens?.();
@@ -10099,6 +10154,7 @@ class PoseStudioWidget {
         if (this.viewer && this.viewer.isInitialized()) {
             this.updateCharacterScene({ poseIndex: this.activeTab });
             this.viewer.setPose(newPose, true);
+            this.restoreSAMCameraControls();
             this.updateRotationSliders();
         }
 
@@ -10194,7 +10250,9 @@ class PoseStudioWidget {
         this.restoreActivePoseCameraParams({ updateViewer: false });
         if (this.viewer && this.viewer.isInitialized()) {
             this.updateCharacterScene({ poseIndex: this.activeTab });
+            this.viewer.setSAMProjectionCameraFrame(null);
             this.viewer.setPose(this.poses[this.activeTab] || {}, true);
+            this.restoreSAMCameraControls();
             this.updateRotationSliders();
             this.applyCameraToViewer(true);
         }
@@ -10789,6 +10847,7 @@ class PoseStudioWidget {
             }
             if (!isCurrent()) return;
             if (poseData.image_size) {
+                this.rememberPoseImageSize(poseData.image_size.width, poseData.image_size.height);
                 this.applyCapturedImageSize(poseData.image_size.width, poseData.image_size.height);
             }
             this.syncMeshProportionSlidersFromViewer();
@@ -10923,6 +10982,9 @@ class PoseStudioWidget {
         }
         this.syncMeshProportionSlidersFromViewer();
         this.applySAM3DFrameCameraParams(poseForImport, fitData?.meshData || null);
+        if (poseForImport.image_size) {
+            this.rememberPoseImageSize(poseForImport.image_size.width, poseForImport.image_size.height);
+        }
     }
 
     async applySAM3DProportionsToPoseManager(poseData, modelSessionId = null) {
@@ -11233,11 +11295,6 @@ class PoseStudioWidget {
         // angles because the recovered projection already contains the view.
         this.exportParams.cam_yaw_deg = 0;
         this.exportParams.cam_pitch_deg = 0;
-        this.persistActivePoseCameraParams();
-        this.syncCameraWidgets();
-        this.applyCameraToViewer(true);
-        this.viewer.setCameraParams(this.currentCameraParams());
-
         this._samCamStoredParams = {
             cam_zoom: this.exportParams.cam_zoom,
             cam_offset_x: this.exportParams.cam_offset_x,
@@ -11248,6 +11305,10 @@ class PoseStudioWidget {
         this._samCamStoredProjectionFrame = frameParams.sam_projection;
         this._samCamBannerVisible = true;
         this._samCamDisplayActive = true;
+        this.persistActivePoseCameraParams();
+        this.syncCameraWidgets();
+        this.applyCameraToViewer(true);
+        this.viewer.setCameraParams(this.currentCameraParams());
         this._updateSAMCameraBanner();
         return true;
     }
@@ -12208,6 +12269,9 @@ class PoseStudioWidget {
                         if (ok) {
                             this._lastSAM3DPoseData = poseForImport;
                             this._lastSAM3DMeshData = fitData?.meshData || null;
+                            if (poseForImport.image_size) {
+                                this.rememberPoseImageSize(poseForImport.image_size.width, poseForImport.image_size.height);
+                            }
                             if (fitData?.meshData) {
                                 this.applySAM3DMeshOverlayFit(fitData.meshData, poseForImport);
                             } else {
@@ -14626,10 +14690,7 @@ class PoseStudioWidget {
         captureImageSizeCheckbox.checked = this.exportParams.capture_image_size === true;
         captureImageSizeCheckbox.style.marginTop = "2px";
         captureImageSizeCheckbox.addEventListener("change", () => {
-            this.exportParams.capture_image_size = captureImageSizeCheckbox.checked;
-            const imageSize = this._lastSAM3DPoseData?.image_size ?? this.poses[this.activeTab]?.samSource?.image_size;
-            const resized = !!imageSize && this.applyCapturedImageSize(imageSize.width, imageSize.height);
-            this.syncToNode(resized, { skipCapture: !resized });
+            this.setCaptureImageSize(captureImageSizeCheckbox.checked);
         });
         const captureImageSizeText = document.createElement("span");
         captureImageSizeText.innerHTML = "<strong>Capture Image Size</strong><small style='display:block;color:#888;margin-top:3px;line-height:1.35'>Match the capture frame and output to the exact pixel dimensions of the pose image.</small>";
@@ -15246,7 +15307,7 @@ class PoseStudioWidget {
                             delete this.poses[i].bonePositions;
                             delete this.poses[i].ikEffectorPositions;
                             delete this.poses[i].poleTargetPositions;
-                            if (this.poses[i].samSource && this.poses[i].cameraParams) {
+                            if (this.poses[i].samSource && this.poses[i].cameraParams?.sam_projection) {
                                 delete this.poses[i].cameraParams.sam_projection;
                             }
                         }
@@ -15269,7 +15330,9 @@ class PoseStudioWidget {
                     if (this.isAnimationMode()) {
                         this.applyAnimationFrame(this.animationState.currentFrame, { transient: true });
                     } else {
+                        this.viewer.setSAMProjectionCameraFrame(null);
                         this.viewer.setPose(this.poses[this.activeTab] || {}, true);
+                        this.restoreSAMCameraControls();
                         this.updateRotationSliders();
                     }
 
@@ -16478,6 +16541,7 @@ class PoseStudioWidget {
                                 ? { frame: i }
                                 : { poseIndex: i });
                             this._applyingAnimationPose = animationMode;
+                            if (!animationMode) this.viewer.setSAMProjectionCameraFrame(null);
                             this.viewer.setPose(capturePoses[i], true);
                             this._applyingAnimationPose = false;
                             const poseCamera = resolveCaptureCameraParams(
@@ -16531,6 +16595,7 @@ class PoseStudioWidget {
                             this.updateCharacterScene({ poseIndex: this.activeTab });
                             this.viewer.setPose(this.poses[this.activeTab], true);
                             this.viewer.setSAMProjectionCameraFrame(previousSAMProjection);
+                            this.syncCaptureLensControls();
                             this.refreshTabActiveState({ scroll: false });
                             this.updateRotationSliders();
                         }
