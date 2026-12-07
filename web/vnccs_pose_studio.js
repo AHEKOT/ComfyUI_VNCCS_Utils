@@ -16,6 +16,7 @@ import {
 } from "./camera_control/utils.mjs";
 import { HAND_PRESETS } from "./pose_studio/hand_presets.js";
 import { importMixamoFBXAnimation } from "./pose_studio/imports/mixamo.js?v=1791754604000";
+import { retargetPromptPose } from "./pose_studio/prompt_pose.mjs";
 import { detectAndParseJSON, convertOpenPoseToPose, roundTripTest } from "./pose_studio/imports/openpose.js?v=1791754604000";
 import { installCustomSelects } from "./shared/custom_select.mjs?v=20261104-scaled-menu";
 import {
@@ -11994,6 +11995,65 @@ class PoseStudioWidget {
         }
     }
 
+    async generatePoseFromPrompt(prompt, { signal } = {}) {
+        const viewer = this.viewer;
+        if (!viewer?.isInitialized()) throw new Error("Pose Studio is still loading.");
+        const request = this._promptPoseRequest = (this._promptPoseRequest || 0) + 1;
+        const editorTarget = () => [
+            this.activeCharacterId, this.activeTab, this.isAnimationMode(),
+            this.isAnimationMode() ? this.animationState.currentFrame : null,
+            this._poseDataRestoreToken, this._libraryLoadToken,
+        ];
+        const target = editorTarget();
+        const assertCurrent = () => {
+            signal?.throwIfAborted();
+            if (this._disposed || viewer !== this.viewer || request !== this._promptPoseRequest
+                || editorTarget().some((value, index) => value !== target[index])) {
+                throw new Error("Pose Studio selection changed while generating the pose.");
+            }
+            if (this._poseDataRestorePending || this._poseDataRestoreError || this.node?._vnccsPoseAwaitingRestore
+                || this._switchingCharacter || this._animationCacheRestorePending || this._isSyncing) {
+                throw new Error("Pose Studio is busy restoring or synchronizing the scene.");
+            }
+        };
+        await this.waitForMorphIdle();
+        assertCurrent();
+        const poseSnapshot = () => {
+            const { bones, bonePositions, modelRotation } = viewer.getPose();
+            return JSON.stringify([bones, bonePositions, modelRotation]);
+        };
+        const before = poseSnapshot();
+        const response = await api.fetchApi("/vnccs/pose_studio/prompt_pose", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ prompt }),
+            signal,
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data?.error || `PoseScript failed (HTTP ${response.status}).`);
+        await this.waitForMorphIdle();
+        assertCurrent();
+        if (poseSnapshot() !== before) throw new Error("Pose Studio was edited while generating the pose.");
+
+        const rig = viewer.boneList.map(bone => ({
+            name: bone.name,
+            parent: bone.parent?.isBone ? bone.parent.name : null,
+            position: viewer.shapedBoneRestPositions[bone.name] || viewer.initialBoneStates[bone.name].position,
+        }));
+        const pose = retargetPromptPose(viewer.THREE, rig, data.rotations, prompt.trim());
+        pose.modelRotation = viewer.getPose().modelRotation;
+        this.validateImportedPose(pose);
+        if (!this.isAnimationMode()) viewer.recordState();
+        viewer.setPose(pose, true);
+        viewer.updateIKEffectorPositions("all");
+        viewer.updatePoleTargetPositions();
+        this.hideHandControlPopover();
+        this.updateRotationSliders();
+        this.updateCaptureCameraPreview();
+        this.commitViewerPoseToCurrentEditor({ syncOptions: { skipCapture: true } });
+        return pose;
+    }
+
     clearImportedDebugFigures() {
         if (!this.viewer?._clearImportedFigureGroup) return;
         this.viewer._clearImportedFigureGroup('_hmr2FigureGroup');
@@ -17256,6 +17316,49 @@ app.registerExtension({
             } else {
                 await reportPoseStudioSyncFailure(nodeId, syncToken,
                     new Error("Pose Studio widget is unavailable. Keep the executing workflow open and reload ComfyUI before retrying."));
+            }
+        });
+
+        api.addEventListener("vnccs_apply_pose_prompt", async ({ detail }) => {
+            const { request_id: requestId, node_id: nodeId, prompt, timeout_ms: timeoutMs } = detail || {};
+            if (typeof requestId !== "string" || !/^[a-f0-9]{32}$/.test(requestId)) return;
+            const collectTargets = (graph, prefix = "") => (graph?._nodes || []).flatMap(node => {
+                const id = `${prefix}${node.id}`;
+                const widget = node.studioWidget;
+                if (widget && !widget._disposed) return [{ id, node }];
+                return collectTargets(node.subgraph, `${id}:`);
+            });
+            let result;
+            try {
+                const targets = nodeId == null
+                    ? collectTargets(app.rootGraph ?? app.graph)
+                    : [{ id: String(nodeId), node: findPoseStudioSyncNode(nodeId) }];
+                if (targets.length > 1) {
+                    result = {
+                        error: "Multiple Pose Studio nodes are open. Provide a node_id.",
+                        nodes: targets.slice(0, 32).map(({ id, node }) => ({
+                            node_id: id, title: String(node.title || "Pose Studio").slice(0, 64),
+                        })),
+                    };
+                } else {
+                    const target = targets[0];
+                    const widget = target?.node?.studioWidget;
+                    if (!widget) throw new Error("Open the requested Pose Studio node in the connected browser.");
+                    await widget.generatePoseFromPrompt(prompt, { signal: AbortSignal.timeout(timeoutMs) });
+                    result = { status: "applied", node_id: target.id };
+                }
+            } catch (error) {
+                result = { error: String(error?.message || "Pose Studio could not apply the pose.").slice(0, 2048) };
+            }
+            try {
+                const response = await api.fetchApi(`/vnccs/pose_studio/prompt_pose/${requestId}/result`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(result),
+                });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            } catch (error) {
+                console.warn("[VNCCS] PoseScript application acknowledgement failed:", error);
             }
         });
 

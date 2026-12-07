@@ -69,6 +69,8 @@ def _vnccs_register_pose_sync():
         from server import PromptServer
         from .api.pose_capture_sync import register_routes
         register_routes(PromptServer.instance.app)
+        from .api.pose_prompt_generation import register_routes as register_prompt_generation_routes
+        register_prompt_generation_routes(PromptServer.instance.app)
     except Exception as e:
         print(f"[VNCCS] Failed to register Pose Sync API: {e}")
 
