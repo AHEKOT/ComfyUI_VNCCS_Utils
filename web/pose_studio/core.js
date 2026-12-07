@@ -6,6 +6,8 @@
 
 
 import { normalizeCaptureLens } from "./animation.mjs?v=20261105.1";
+import { normalizeSAMProjectionFrame } from "./characters.mjs?v=20261107.1";
+import { retargetSAMBody } from "./sam_retarget.mjs?v=20261207.2";
 
 // Determine the extension's base URL dynamically to support varied directory names
 const EXTENSION_URL = new URL(".", import.meta.url).toString();
@@ -3218,6 +3220,8 @@ export class PoseViewerCore {
         indices = null,
     ) {
         if (!this.initialized || !this.skinnedMesh || !this.skinnedMesh.geometry || !vertices) return false;
+        const samSource = this._getNativeSAMSource();
+        const useSAMCamera = !!this._samProjectionCameraFrame;
         const geometry = this.skinnedMesh.geometry;
         const position = geometry.getAttribute('position');
         if (!position || position.array.length !== vertices.length) return false;
@@ -3317,6 +3321,7 @@ export class PoseViewerCore {
         if (landmarkIndices && typeof landmarkIndices === 'object') {
             this.modelLandmarkIndices = landmarkIndices;
         }
+        if (samSource) this._applyNativeSAMPose(samSource, useSAMCamera);
 
         this.requestRender();
         return true;
@@ -3802,7 +3807,8 @@ export class PoseViewerCore {
             // Pole target positions
             poleTargetPositions,
             // Hip bone positions (for undo)
-            hipBonePosition
+            hipBonePosition,
+            ...(this._getNativeSAMSource() ? { samSource: this._nativeSAMSource } : {}),
         };
     }
 
@@ -3968,6 +3974,17 @@ export class PoseViewerCore {
         this.skinnedMesh?.updateMatrixWorld?.(true);
         if (this.skeleton) {
             this.skeleton.update();
+        }
+        if (pose.samSource) {
+            this._applyNativeSAMPose(pose.samSource);
+        } else if (this._nativeSAMSource) {
+            this._nativeSAMSource = null;
+            this._nativeSAMPoseFrame = null;
+            this._nativeSAMPoseBones = null;
+            this.clearSAMMeshOverlay();
+        }
+        if (Object.hasOwn(pose.cameraParams || {}, "sam_projection")) {
+            this.setSAMProjectionCameraFrame(normalizeSAMProjectionFrame(pose.cameraParams.sam_projection));
         }
 
         this.requestRender();
@@ -5206,6 +5223,9 @@ export class PoseViewerCore {
                 },
             };
         })();
+        if (meshData?.native_projection && samProjectionFrame && !forceFallback) {
+            return { sam_projection: samProjectionFrame, yaw_deg: 0, pitch_deg: 0 };
+        }
         // Compute equivalent yaw/pitch angles for the legacy fallback used by SAM payloads
         // that do not contain a render projection.
         const samCameraAngles = (() => {
@@ -5932,6 +5952,10 @@ export class PoseViewerCore {
 
     clearSAMMeshOverlay() {
         this._clearImportedFigureGroup('_samMeshOverlayGroup');
+        if (this._samMeshOverlayWorldKps && this._hmr2WorldKps === this._samMeshOverlayWorldKps) {
+            this._clearImportedFigureGroup('_hmr2FigureGroup');
+            this._hmr2WorldKps = null;
+        }
         this._samMeshOverlayWorldKps = null;
         this._samMeshOverlaySourceFrame = null;
         this._samProjectionCameraFrame = null;
@@ -6057,20 +6081,22 @@ export class PoseViewerCore {
         const named = this._buildSAM3DNamedPoints(overlayPose);
         const leftHip = named.left_hip || named.thigh_l;
         const rightHip = named.right_hip || named.thigh_r;
-        const pelvisSource = (leftHip && rightHip)
+        const native = meshData.native_projection ? this._nativeSAMPoseFrame : null;
+        const pelvisSource = native?.sourceCenter.toArray() || ((leftHip && rightHip)
             ? [
                 (leftHip[0] + rightHip[0]) * 0.5,
                 (leftHip[1] + rightHip[1]) * 0.5,
                 (leftHip[2] + rightHip[2]) * 0.5,
             ]
-            : (named.pelvis || null);
+            : (named.pelvis || null));
         const neckSource = named.neck || named.neck_01 || null;
-        const pelvisWorld = this._getBoneWorldPositionForImport('pelvis') || this._getBoneWorldPositionForImport('spine_01');
+        const pelvisWorld = native ? this.skinnedMesh.localToWorld(native.center.clone())
+            : this._getBoneWorldPositionForImport('pelvis') || this._getBoneWorldPositionForImport('spine_01');
         const neckWorld = this._getBoneWorldPositionForImport('neck_01') || this._getBoneWorldPositionForImport('head');
         if (!pelvisSource || !pelvisWorld) return false;
 
-        let scale = 1.0;
-        if (neckSource && neckWorld) {
+        let scale = native ? native.scale * this.skinnedMesh.getWorldScale(new this.THREE.Vector3()).x : 1.0;
+        if (!native && neckSource && neckWorld) {
             const sourceLen = Math.hypot(
                 neckSource[0] - pelvisSource[0],
                 neckSource[1] - pelvisSource[1],
@@ -8693,6 +8719,64 @@ export class PoseViewerCore {
         }
     }
 
+    _getNativeSAMSource() {
+        if (!this._nativeSAMSource || !this._nativeSAMPoseBones) return null;
+        if (this.modelRotation.x || this.modelRotation.y || this.modelRotation.z) return null;
+        const matches = this.boneList.every(bone => {
+            const saved = this._nativeSAMPoseBones[bone.name];
+            return saved && bone.position.distanceToSquared(saved.position) < 1e-10
+                && Math.abs(bone.quaternion.dot(saved.rotation)) > 1 - 1e-10;
+        });
+        return matches ? this._nativeSAMSource : null;
+    }
+
+    _applyNativeSAMPose(data, useCamera = true) {
+        const frame = retargetSAMBody(this, data);
+        if (!frame) return false;
+        const previous = this._samMeshOverlaySourceFrame;
+        const sameSource = this._nativeSAMSource === data;
+        this._nativeSAMSource = data;
+        this._nativeSAMPoseFrame = frame;
+        this._nativeSAMPoseBones = Object.fromEntries(this.boneList.map(bone => [
+            bone.name, { position: bone.position.clone(), rotation: bone.quaternion.clone() },
+        ]));
+        this.modelRotation = { x: 0, y: 0, z: 0 };
+        this.skinnedMesh.rotation.set(0, 0, 0);
+        this.boneLengthParams = { ...this.boneLengthParams, ...frame.fitted };
+        this.lastAutoBoneLengthParams = { ...frame.fitted };
+        this.skinnedMesh.updateMatrixWorld(true);
+        this.skeleton?.update();
+        if (this._samMeshOverlayGroup && (!sameSource || !previous)) this.clearSAMMeshOverlay();
+        const pelvisWorld = this.skinnedMesh.localToWorld(frame.center.clone());
+        const scale = frame.scale * this.skinnedMesh.getWorldScale(new this.THREE.Vector3()).x;
+        this._samMeshOverlaySourceFrame = { pelvisWorld, scale, pelvisSource: frame.sourceCenter.toArray() };
+        if (this._samMeshOverlayGroup && previous) {
+            const ratio = scale / previous.scale;
+            const shift = pelvisWorld.clone().addScaledVector(previous.pelvisWorld, -ratio);
+            this._samMeshOverlayGroup.position.multiplyScalar(ratio).add(shift);
+            this._samMeshOverlayGroup.scale.multiplyScalar(ratio);
+            for (const point of Object.values(this._samMeshOverlayWorldKps || {})) {
+                point.multiplyScalar(ratio).add(shift);
+            }
+            if (this._hmr2FigureGroup && this._hmr2WorldKps === this._samMeshOverlayWorldKps) {
+                this._hmr2FigureGroup.position.multiplyScalar(ratio).add(shift);
+                this._hmr2FigureGroup.scale.multiplyScalar(ratio);
+            }
+        }
+        if (useCamera && this.captureCamera) {
+            const { sam_projection } = this.computeSAM3DFrameCameraParams(
+                data, data.image_size?.width, data.image_size?.height, { native_projection: true },
+            ) || {};
+            if (sam_projection) {
+                this.setSAMProjectionCameraFrame(buildEquivalentPerspectiveProjectionFrame(sam_projection, POSE_STUDIO_CAPTURE_FOV));
+            }
+        }
+        this.updateIKEffectorPositions?.();
+        this.updateMarkers();
+        this.requestRender();
+        return true;
+    }
+
     applySAM3DImport(data, shoulderYOffset = 0, options = {}) {
         if (!this.THREE || !this.bones || !this.skinnedMesh) return false;
 
@@ -8713,6 +8797,19 @@ export class PoseViewerCore {
 
         if (options.recordState !== false) this.recordState();
         this._sam3dImportedFootLocalRotations = null;
+        if (data.sam3d_pose_fit_source === "native_projection") {
+            const { joint_coords, rest_joint_coords, joint_rotations, rest_joint_rotations,
+                canonical_keypoints_3d, camera, image_size, focal_length } = data;
+            const applied = this._applyNativeSAMPose({
+                joint_coords, rest_joint_coords, joint_rotations, rest_joint_rotations,
+                canonical_keypoints_3d, camera, image_size, focal_length,
+            });
+            if (applied && options.dispatchPoseChange !== false) this.dispatchPoseChange();
+            return applied;
+        }
+        this._nativeSAMSource = null;
+        this._nativeSAMPoseFrame = null;
+        this._nativeSAMPoseBones = null;
         this.modelRotation = { x: 0, y: 0, z: 0 };
         if (this.skinnedMesh) {
             this.skinnedMesh.rotation.set(0, 0, 0);

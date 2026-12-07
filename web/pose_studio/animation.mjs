@@ -577,11 +577,11 @@ export function evaluateAnimationFrame(state, frameValue) {
         else pose.bones[trackName] = value;
     }
 
-    // These are editor/solver hints from a single pose, not authoritative
-    // animation channels. Baked local rotations above are deterministic.
+    // A captured frame uses the evaluated transforms without rerunning pose solvers.
     delete pose.ikEffectorPositions;
     delete pose.poleTargetPositions;
     delete pose.hipBonePosition;
+    delete pose.samSource;
     return pose;
 }
 

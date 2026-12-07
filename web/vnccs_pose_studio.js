@@ -10,12 +10,13 @@ import {
     POSE_STUDIO_CAPTURE_FOV,
     PoseViewerCore,
     buildEquivalentPerspectiveProjectionFrame,
-} from "./pose_studio/core.js?v=20261107.1";
+} from "./pose_studio/core.js?v=20261207.3";
 import {
     cameraPromptToSkydomeRotation,
 } from "./camera_control/utils.mjs";
 import { HAND_PRESETS } from "./pose_studio/hand_presets.js";
 import { importMixamoFBXAnimation } from "./pose_studio/imports/mixamo.js?v=1791754604000";
+import { retargetPromptPose } from "./pose_studio/prompt_pose.mjs";
 import { detectAndParseJSON, convertOpenPoseToPose, roundTripTest } from "./pose_studio/imports/openpose.js?v=1791754604000";
 import { installCustomSelects } from "./shared/custom_select.mjs?v=20261104-scaled-menu";
 import {
@@ -93,9 +94,9 @@ import {
     serializeAnimationStateSnapshot,
     setCharacterTransformKeyframe,
     setTrackKeyframeFromEuler,
-} from "./pose_studio/animation.mjs?v=20261107.1";
+} from "./pose_studio/animation.mjs?v=20261207.1";
 
-const VNCCS_POSE_MORPH_WORKER_URL = new URL("./pose_studio/morph_worker.js", import.meta.url);
+const VNCCS_POSE_MORPH_WORKER_URL = new URL("./pose_studio/morph_worker.js?v=20261207.1", import.meta.url);
 let VNCCS_SHARED_MORPH_WORKER = null;
 let VNCCS_SHARED_MORPH_WORKER_FAILED = false;
 let VNCCS_SHARED_MORPH_WORKER_WARMED = false;
@@ -5048,6 +5049,22 @@ class PoseStudioWidget {
         return true;
     }
 
+    rememberPoseImageSize(width, height) {
+        this._lastPoseImageSize = {
+            width, height, characterId: this.activeCharacterId, tab: this.activeTab, token: this._libraryLoadToken,
+        };
+    }
+
+    setCaptureImageSize(enabled) {
+        this.exportParams.capture_image_size = enabled;
+        const last = this._lastPoseImageSize;
+        const ownedByActivePose = last?.characterId === this.activeCharacterId && last?.tab === this.activeTab
+            && last?.token === this._libraryLoadToken;
+        const imageSize = this.poses[this.activeTab]?.samSource?.image_size ?? (ownedByActivePose ? last : null);
+        const resized = !!imageSize && this.applyCapturedImageSize(imageSize.width, imageSize.height);
+        this.syncToNode(resized, { skipCapture: !resized });
+    }
+
     refreshPoseManagerControls() {
         if (this.managerAutoAnalyzeCheckbox) {
             this.managerAutoAnalyzeCheckbox.checked = this.exportParams.manager_auto_analyze_proportions !== false;
@@ -5662,6 +5679,7 @@ class PoseStudioWidget {
         if (this.viewer?.isInitialized?.()) {
             if (normalized === "animation") {
                 this.applyAnimationFrame(this.animationState.currentFrame, { transient: true });
+                this.restoreSAMCameraControls(null);
                 this.animationTimeline?.notifyActiveTrack?.(
                     this.viewer?.selectedBone?.name || MODEL_ROTATION_TRACK,
                     { reveal: true },
@@ -5669,8 +5687,10 @@ class PoseStudioWidget {
             } else {
                 this.restoreActivePoseCameraParams({ updateViewer: false });
                 this._applyingAnimationPose = true;
+                this.viewer.setSAMProjectionCameraFrame(null);
                 this.viewer.setPose(this.poses[this.activeTab] || {}, true);
                 this._applyingAnimationPose = false;
+                this.restoreSAMCameraControls();
                 this.updateCharacterScene({ poseIndex: this.activeTab });
                 this.updateRotationSliders();
             }
@@ -6609,7 +6629,7 @@ class PoseStudioWidget {
         return pose;
     }
 
-    captureActiveCharacterRuntime({ captureViewer = true } = {}) {
+    captureActiveCharacterRuntime({ captureViewer = !this._switchingCharacter } = {}) {
         const character = this.getActiveCharacter();
         if (!character) return null;
 
@@ -6818,6 +6838,7 @@ class PoseStudioWidget {
             }
             if (transform) {
                 pose.cameraParams = {
+                    ...pose.cameraParams,
                     ...this.cameraParamsForPose(pose, character),
                     offset_x: transform.x,
                     offset_y: transform.y,
@@ -7036,7 +7057,8 @@ class PoseStudioWidget {
             if (!isCurrent()) return false;
             await this.waitForMorphIdle();
             if (!isCurrent()) return false;
-            this.captureActiveCharacterRuntime();
+            // The outgoing rig still owns the viewport at this point.
+            this.captureActiveCharacterRuntime({ captureViewer: true });
             this.syncSharedTimelineFromActive();
             if (this.viewer?.isInitialized?.()) {
                 this.viewer.upsertPassiveCharacterFromActive(previous.id, {
@@ -7047,6 +7069,7 @@ class PoseStudioWidget {
             }
 
             this.ensureCharacterRuntime(target);
+            const previousCamera = this.currentCameraParams();
             this.activeCharacterId = target.id;
             this.meshParams = target.mesh;
             this.poses = target.poses;
@@ -7073,32 +7096,50 @@ class PoseStudioWidget {
                 this.exportParams.cam_yaw_deg = targetCamera.yaw_deg;
                 this.exportParams.cam_pitch_deg = targetCamera.pitch_deg;
             }
-            this.viewer?.removePassiveCharacter?.(target.id);
-
             const meshChanged = JSON.stringify(previous.mesh || {}) !== JSON.stringify(target.mesh || {});
             if (meshChanged && this.viewer?.isInitialized?.()) {
-                await this.loadModel(false, false, { updateScene: rebuildScene });
+                try {
+                    const loaded = await this.loadModel(false, false, { updateScene: rebuildScene });
+                    if (loaded === false && isCurrent()) throw new Error("MakeHuman model did not finish loading.");
+                } catch (error) {
+                    if (!isCurrent()) return false;
+                    this.activeCharacterId = previous.id;
+                    this.meshParams = previous.mesh;
+                    this.poses = previous.poses;
+                    this.animationState = previous.animationState;
+                    this.exportParams.cam_offset_x = previousCamera.offset_x;
+                    this.exportParams.cam_offset_y = previousCamera.offset_y;
+                    this.exportParams.cam_zoom = previousCamera.zoom;
+                    this.exportParams.cam_yaw_deg = previousCamera.yaw_deg;
+                    this.exportParams.cam_pitch_deg = previousCamera.pitch_deg;
+                    this.applyMeshProportionsToViewer();
+                    this.viewer.removePassiveCharacter?.(previous.id);
+                    this.syncCharacterEditorControls();
+                    this.showMessage(`Failed to switch character: ${error?.message || error}`, true);
+                    return false;
+                }
             }
             if (!isCurrent()) return false;
+            this.viewer?.removePassiveCharacter?.(target.id);
 
             const pose = this.characterPoseForScene(target);
+            this.viewer?.setActiveCharacterAppearance?.({
+                color: target.color,
+                transform: target.transform,
+            });
+            const imageMode = !this.isAnimationMode();
+            if (imageMode) this.viewer?.setSAMProjectionCameraFrame?.(null);
             this.viewer?.setPose?.(pose, true);
             if (this.viewer) {
                 this.viewer.history = [];
                 this.viewer.future = [];
             }
-            this.viewer?.setActiveCharacterAppearance?.({
-                color: target.color,
-                transform: target.transform,
-            });
+            if (imageMode) this.restoreSAMCameraControls();
             this.animationTimeline?.setState(this.animationState);
             this.resetAnimationHistory();
             this.syncPromptFieldToActiveTab();
             this.syncCharacterEditorControls();
             if (rebuildScene) this.updateCharacterScene();
-            this.renderCharactersUI();
-            if (sync) this.syncToNode(false, { skipCapture: true, skipAnimationHistory: true });
-            return true;
         } finally {
             this._switchingCharacter = false;
             if (!this._disposed) {
@@ -7106,6 +7147,8 @@ class PoseStudioWidget {
                 this.renderCharactersUI();
             }
         }
+        if (sync && isCurrent()) this.syncToNode(false, { skipCapture: true, skipAnimationHistory: true });
+        return true;
     }
 
     hydrateCharacterSceneModels({ showOverlay = true, recenterViewport = true } = {}) {
@@ -7407,6 +7450,7 @@ class PoseStudioWidget {
                 const scenePose = sceneCharacter.poses[this.activeTab] || {};
                 const existing = this.cameraParamsForPose(scenePose, sceneCharacter);
                 scenePose.cameraParams = {
+                    ...scenePose.cameraParams,
                     ...existing,
                     yaw_deg: cameraParams.yaw_deg,
                     pitch_deg: cameraParams.pitch_deg,
@@ -7428,6 +7472,7 @@ class PoseStudioWidget {
     }
 
     currentCameraParams() {
+        const projection = normalizeSAMProjectionFrame(this.viewer?._samProjectionCameraFrame);
         return {
             offset_x: this.exportParams.cam_offset_x,
             offset_y: this.exportParams.cam_offset_y,
@@ -7436,6 +7481,14 @@ class PoseStudioWidget {
             yaw_deg: this.exportParams.cam_yaw_deg || 0,
             pitch_deg: this.exportParams.cam_pitch_deg || 0,
             ...this.currentCaptureLens(),
+            sam_projection: projection,
+            ...(this._samCamBannerVisible && this._samCamStoredProjectionFrame ? {
+                sam_camera: {
+                    frame: projection || this._samCamStoredProjectionFrame,
+                    before: this._samCamPreParams,
+                    applied: this._samCamStoredParams,
+                },
+            } : {}),
         };
     }
 
@@ -8069,6 +8122,7 @@ class PoseStudioWidget {
         }
 
         const originalPose = this.viewer.getPose();
+        const originalProjection = this.viewer._samProjectionCameraFrame || null;
         const originalLights = JSON.parse(JSON.stringify(this.lightParams || []));
         const w = this.exportParams.view_width || 1024;
         const h = this.exportParams.view_height || 1024;
@@ -8095,8 +8149,9 @@ class PoseStudioWidget {
                     pose,
                     this.getActiveCharacter(),
                 );
-                this.viewer.setPose(pose, true);
                 this.updateCharacterScene({ poseIndex: i });
+                this.viewer.setSAMProjectionCameraFrame(null);
+                this.viewer.setPose(pose, true);
                 this.viewer.setCaptureLens?.(poseCamera);
 
                 if (isOriginalLighting) {
@@ -8135,6 +8190,7 @@ class PoseStudioWidget {
             try {
                 this.viewer.setPose(originalPose, true);
                 this.updateCharacterScene({ poseIndex: this.activeTab });
+                this.viewer.setSAMProjectionCameraFrame(originalProjection);
                 this.viewer.updateLights(this.effectiveLights(originalLights));
                 // Per-card fitting temporarily moves the shared capture camera.
                 // Restore its neutral scene framing so opening Studio or applying a
@@ -8460,6 +8516,23 @@ class PoseStudioWidget {
         this._updateSAMCameraBanner();
     }
 
+    restoreSAMCameraControls(camera = this.poses[this.activeTab]?.cameraParams) {
+        const projection = normalizeSAMProjectionFrame(this.viewer?._samProjectionCameraFrame);
+        const saved = camera?.sam_camera;
+        this._samCamStoredProjectionFrame = projection || normalizeSAMProjectionFrame(saved?.frame);
+        this._samCameraModeActive = !!projection;
+        this._samCamDisplayActive = !!projection;
+        this._samCamBannerVisible = !!this._samCamStoredProjectionFrame;
+        const readParams = params => Object.fromEntries(
+            ["cam_zoom", "cam_offset_x", "cam_offset_y", "cam_yaw_deg", "cam_pitch_deg"].map(key => [
+                key, Number.isFinite(params?.[key]) ? params[key] : this.exportParams[key],
+            ]),
+        );
+        this._samCamPreParams = this._samCamBannerVisible ? readParams(saved?.before) : null;
+        this._samCamStoredParams = this._samCamBannerVisible ? readParams(saved?.applied) : null;
+        this._updateSAMCameraBanner();
+    }
+
     _updateSAMCameraBanner() {
         this.syncCaptureLensControls();
         if (!this._samCamBanner) return;
@@ -8493,6 +8566,8 @@ class PoseStudioWidget {
                 this.viewer?.setCameraParams(this.currentCameraParams());
             }
         } else {
+            this._samCamStoredProjectionFrame = normalizeSAMProjectionFrame(this.viewer?._samProjectionCameraFrame)
+                || this._samCamStoredProjectionFrame;
             this.viewer?.setSAMProjectionCameraFrame?.(null);
             this._samCameraModeActive = false;
             if (this._samCamPreParams) {
@@ -8526,6 +8601,10 @@ class PoseStudioWidget {
     applyAgeCameraFit() {
         if (!this.viewer?.computeModelFitFraming) return false;
         if (!this.viewer?.isInitialized?.()) return false;
+        if (this.viewer._getNativeSAMSource?.()) {
+            this.syncMeshProportionSlidersFromViewer();
+            return true;
+        }
 
         const activeCharacter = this.getActiveCharacter();
         if (activeCharacter) {
@@ -8539,6 +8618,7 @@ class PoseStudioWidget {
 
         for (let i = 0; i < this.poses.length; i++) {
             const pose = this.poses[i] || {};
+            if (pose.samSource) continue;
             const camera = pose.cameraParams || {};
 
             this.viewer.setPose(pose, true);
@@ -10017,6 +10097,7 @@ class PoseStudioWidget {
             this.setExportCaptureLens(camera);
             if (character && context?.transform) character.transform = { ...context.transform };
             if (character && camera.offset_z != null) character.transform.z = camera.offset_z;
+            this.restoreSAMCameraControls(camera);
             this.persistActivePoseCameraParams();
             this.applyCameraToViewer(false);
             this.viewer.restoreEditorLens?.();
@@ -10071,8 +10152,9 @@ class PoseStudioWidget {
         const newPose = this.poses[this.activeTab] || {};
         this.restoreActivePoseCameraParams({ updateViewer: false });
         if (this.viewer && this.viewer.isInitialized()) {
-            this.viewer.setPose(newPose, true);
             this.updateCharacterScene({ poseIndex: this.activeTab });
+            this.viewer.setPose(newPose, true);
+            this.restoreSAMCameraControls();
             this.updateRotationSliders();
         }
 
@@ -10167,8 +10249,10 @@ class PoseStudioWidget {
 
         this.restoreActivePoseCameraParams({ updateViewer: false });
         if (this.viewer && this.viewer.isInitialized()) {
-            this.viewer.setPose(this.poses[this.activeTab] || {}, true);
             this.updateCharacterScene({ poseIndex: this.activeTab });
+            this.viewer.setSAMProjectionCameraFrame(null);
+            this.viewer.setPose(this.poses[this.activeTab] || {}, true);
+            this.restoreSAMCameraControls();
             this.updateRotationSliders();
             this.applyCameraToViewer(true);
         }
@@ -10762,6 +10846,10 @@ class PoseStudioWidget {
                 await this.refreshSAMMeshOverlay(poseForImport, { modelSessionId });
             }
             if (!isCurrent()) return;
+            if (poseData.image_size) {
+                this.rememberPoseImageSize(poseData.image_size.width, poseData.image_size.height);
+                this.applyCapturedImageSize(poseData.image_size.width, poseData.image_size.height);
+            }
             this.syncMeshProportionSlidersFromViewer();
             this.applySAM3DFrameCameraParams(poseForImport, fitData?.meshData || null);
             this.updateRotationSliders();
@@ -10795,7 +10883,10 @@ class PoseStudioWidget {
         const isCurrent = () => !this._disposed && token === this._libraryLoadToken
             && characterId === this.activeCharacterId && tab === this.activeTab;
         try {
-            const meshData = await this.fetchSAM3DRenderMesh(activePose, { modelSessionId });
+            const meshData = await this.fetchSAM3DRenderMesh(activePose, {
+                modelSessionId,
+                nativeProjection: activePose.sam3d_pose_fit_source === "native_projection",
+            });
             if (!isCurrent()) return false;
             this._lastSAM3DMeshData = meshData;
             const ok = this.viewer.setSAMMeshOverlayData(meshData, activePose);
@@ -10809,7 +10900,7 @@ class PoseStudioWidget {
         }
     }
 
-    async fetchSAM3DRenderMesh(poseData, { signal = null, modelSessionId = null } = {}) {
+    async fetchSAM3DRenderMesh(poseData, { signal = null, modelSessionId = null, nativeProjection = false } = {}) {
         const response = await api.fetchApi("/vnccs/sam3d/render_mesh_overlay", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -10819,6 +10910,7 @@ class PoseStudioWidget {
                 pose_adjust: 0.0,
                 keep_models_loaded: this.exportParams.keep_models_loaded === true,
                 model_session_id: modelSessionId,
+                native_projection: nativeProjection,
             }),
             signal,
         });
@@ -10830,6 +10922,15 @@ class PoseStudioWidget {
     }
 
     buildSAM3DFittedPoseData(poseData, meshData) {
+        if (meshData?.native_projection && poseData) {
+            return {
+                ...poseData,
+                joint_coords: meshData.joint_coords,
+                joint_rotations: meshData.joint_rotations,
+                canonical_keypoints_3d: meshData.canonical_keypoints_3d,
+                sam3d_pose_fit_source: "native_projection",
+            };
+        }
         const fittedJointCoords = meshData?.fitted_joint_coords;
         if (!poseData || !Array.isArray(fittedJointCoords)) return poseData;
         return {
@@ -10839,9 +10940,14 @@ class PoseStudioWidget {
         };
     }
 
-    async prepareSAM3DRenderFit(poseData, { signal = null, reportError = true, modelSessionId = null } = {}) {
+    async prepareSAM3DRenderFit(poseData, { signal = null, reportError = true, modelSessionId = null, nativeProjection = true } = {}) {
         try {
-            const meshData = await this.fetchSAM3DRenderMesh(poseData, { signal, modelSessionId });
+            const meshData = await this.fetchSAM3DRenderMesh(poseData, {
+                signal,
+                modelSessionId,
+                nativeProjection: nativeProjection && poseData?.rest_joint_coords?.length === 127
+                    && poseData?.rest_joint_rotations?.length === 127,
+            });
             return {
                 meshData,
                 poseData: this.buildSAM3DFittedPoseData(poseData, meshData),
@@ -10876,6 +10982,9 @@ class PoseStudioWidget {
         }
         this.syncMeshProportionSlidersFromViewer();
         this.applySAM3DFrameCameraParams(poseForImport, fitData?.meshData || null);
+        if (poseForImport.image_size) {
+            this.rememberPoseImageSize(poseForImport.image_size.width, poseForImport.image_size.height);
+        }
     }
 
     async applySAM3DProportionsToPoseManager(poseData, modelSessionId = null) {
@@ -10889,7 +10998,7 @@ class PoseStudioWidget {
         const token = this._libraryLoadToken;
         const characterId = this.activeCharacterId;
         const tab = this.activeTab;
-        const fitData = await this.prepareSAM3DRenderFit(poseData, { modelSessionId });
+        const fitData = await this.prepareSAM3DRenderFit(poseData, { modelSessionId, nativeProjection: false });
         if (this._disposed || token !== this._libraryLoadToken
             || characterId !== this.activeCharacterId || tab !== this.activeTab) return false;
         const poseForAnalysis = fitData?.poseData || poseData;
@@ -10989,7 +11098,7 @@ class PoseStudioWidget {
         if (!meshData || !this.viewer?.setSAMMeshOverlayData) return false;
         const ok = this.viewer.setSAMMeshOverlayData(meshData, poseData);
         this.viewer.setSAMMeshOverlayVisible?.(!!this.exportParams.debugShowSAMMeshOverlay);
-        if (ok && this.viewer.fitCurrentPoseToSAMMeshOverlay) {
+        if (ok && !meshData.native_projection && this.viewer.fitCurrentPoseToSAMMeshOverlay) {
             return this.viewer.fitCurrentPoseToSAMMeshOverlay(
                 0,
                 { poseData, dispatchPoseChange: options.dispatchPoseChange !== false },
@@ -11186,11 +11295,6 @@ class PoseStudioWidget {
         // angles because the recovered projection already contains the view.
         this.exportParams.cam_yaw_deg = 0;
         this.exportParams.cam_pitch_deg = 0;
-        this.persistActivePoseCameraParams();
-        this.syncCameraWidgets();
-        this.applyCameraToViewer(true);
-        this.viewer.setCameraParams(this.currentCameraParams());
-
         this._samCamStoredParams = {
             cam_zoom: this.exportParams.cam_zoom,
             cam_offset_x: this.exportParams.cam_offset_x,
@@ -11201,6 +11305,10 @@ class PoseStudioWidget {
         this._samCamStoredProjectionFrame = frameParams.sam_projection;
         this._samCamBannerVisible = true;
         this._samCamDisplayActive = true;
+        this.persistActivePoseCameraParams();
+        this.syncCameraWidgets();
+        this.applyCameraToViewer(true);
+        this.viewer.setCameraParams(this.currentCameraParams());
         this._updateSAMCameraBanner();
         return true;
     }
@@ -11354,6 +11462,7 @@ class PoseStudioWidget {
                         signal,
                         reportError: false,
                         modelSessionId,
+                        nativeProjection: false,
                     });
                 assertCurrent();
                 const poseForImport = fitData?.poseData || poseData;
@@ -11994,6 +12103,65 @@ class PoseStudioWidget {
         }
     }
 
+    async generatePoseFromPrompt(prompt, { signal } = {}) {
+        const viewer = this.viewer;
+        if (!viewer?.isInitialized()) throw new Error("Pose Studio is still loading.");
+        const request = this._promptPoseRequest = (this._promptPoseRequest || 0) + 1;
+        const editorTarget = () => [
+            this.activeCharacterId, this.activeTab, this.isAnimationMode(),
+            this.isAnimationMode() ? this.animationState.currentFrame : null,
+            this._poseDataRestoreToken, this._libraryLoadToken,
+        ];
+        const target = editorTarget();
+        const assertCurrent = () => {
+            signal?.throwIfAborted();
+            if (this._disposed || viewer !== this.viewer || request !== this._promptPoseRequest
+                || editorTarget().some((value, index) => value !== target[index])) {
+                throw new Error("Pose Studio selection changed while generating the pose.");
+            }
+            if (this._poseDataRestorePending || this._poseDataRestoreError || this.node?._vnccsPoseAwaitingRestore
+                || this._switchingCharacter || this._animationCacheRestorePending || this._isSyncing) {
+                throw new Error("Pose Studio is busy restoring or synchronizing the scene.");
+            }
+        };
+        await this.waitForMorphIdle();
+        assertCurrent();
+        const poseSnapshot = () => {
+            const { bones, bonePositions, modelRotation } = viewer.getPose();
+            return JSON.stringify([bones, bonePositions, modelRotation]);
+        };
+        const before = poseSnapshot();
+        const response = await api.fetchApi("/vnccs/pose_studio/prompt_pose", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ prompt }),
+            signal,
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data?.error || `PoseScript failed (HTTP ${response.status}).`);
+        await this.waitForMorphIdle();
+        assertCurrent();
+        if (poseSnapshot() !== before) throw new Error("Pose Studio was edited while generating the pose.");
+
+        const rig = viewer.boneList.map(bone => ({
+            name: bone.name,
+            parent: bone.parent?.isBone ? bone.parent.name : null,
+            position: viewer.shapedBoneRestPositions[bone.name] || viewer.initialBoneStates[bone.name].position,
+        }));
+        const pose = retargetPromptPose(viewer.THREE, rig, data.rotations, prompt.trim());
+        pose.modelRotation = viewer.getPose().modelRotation;
+        this.validateImportedPose(pose);
+        if (!this.isAnimationMode()) viewer.recordState();
+        viewer.setPose(pose, true);
+        viewer.updateIKEffectorPositions("all");
+        viewer.updatePoleTargetPositions();
+        this.hideHandControlPopover();
+        this.updateRotationSliders();
+        this.updateCaptureCameraPreview();
+        this.commitViewerPoseToCurrentEditor({ syncOptions: { skipCapture: true } });
+        return pose;
+    }
+
     clearImportedDebugFigures() {
         if (!this.viewer?._clearImportedFigureGroup) return;
         this.viewer._clearImportedFigureGroup('_hmr2FigureGroup');
@@ -12101,6 +12269,9 @@ class PoseStudioWidget {
                         if (ok) {
                             this._lastSAM3DPoseData = poseForImport;
                             this._lastSAM3DMeshData = fitData?.meshData || null;
+                            if (poseForImport.image_size) {
+                                this.rememberPoseImageSize(poseForImport.image_size.width, poseForImport.image_size.height);
+                            }
                             if (fitData?.meshData) {
                                 this.applySAM3DMeshOverlayFit(fitData.meshData, poseForImport);
                             } else {
@@ -14519,11 +14690,10 @@ class PoseStudioWidget {
         captureImageSizeCheckbox.checked = this.exportParams.capture_image_size === true;
         captureImageSizeCheckbox.style.marginTop = "2px";
         captureImageSizeCheckbox.addEventListener("change", () => {
-            this.exportParams.capture_image_size = captureImageSizeCheckbox.checked;
-            this.syncToNode(false, { skipCapture: true });
+            this.setCaptureImageSize(captureImageSizeCheckbox.checked);
         });
         const captureImageSizeText = document.createElement("span");
-        captureImageSizeText.innerHTML = "<strong>Capture Image Size</strong><small style='display:block;color:#888;margin-top:3px;line-height:1.35'>When enabled, a connected pose-analysis image sets the canvas and exported capture to its exact width, height, and aspect ratio.</small>";
+        captureImageSizeText.innerHTML = "<strong>Capture Image Size</strong><small style='display:block;color:#888;margin-top:3px;line-height:1.35'>Match the capture frame and output to the exact pixel dimensions of the pose image.</small>";
         captureImageSizeLabel.append(captureImageSizeCheckbox, captureImageSizeText);
         captureImageSizeRow.appendChild(captureImageSizeLabel);
         content.appendChild(captureImageSizeRow);
@@ -15137,6 +15307,9 @@ class PoseStudioWidget {
                             delete this.poses[i].bonePositions;
                             delete this.poses[i].ikEffectorPositions;
                             delete this.poses[i].poleTargetPositions;
+                            if (this.poses[i].samSource && this.poses[i].cameraParams?.sam_projection) {
+                                delete this.poses[i].cameraParams.sam_projection;
+                            }
                         }
                     }
                     if (this.animationState?.basePose) {
@@ -15146,21 +15319,24 @@ class PoseStudioWidget {
 
                 // Apply pose immediately (no timeout/flicker)
                 if (this.viewer.isInitialized()) {
+                    const activeCharacter = this.getActiveCharacter();
+                    if (activeCharacter) {
+                        // A restored SAM projection is computed in the positioned rig's world space.
+                        this.viewer.setActiveCharacterAppearance({
+                            color: activeCharacter.color,
+                            transform: this.characterTransformForScene(activeCharacter),
+                        });
+                    }
                     if (this.isAnimationMode()) {
                         this.applyAnimationFrame(this.animationState.currentFrame, { transient: true });
                     } else {
+                        this.viewer.setSAMProjectionCameraFrame(null);
                         this.viewer.setPose(this.poses[this.activeTab] || {}, true);
+                        this.restoreSAMCameraControls();
                         this.updateRotationSliders();
                     }
 
-                    const activeCharacter = this.getActiveCharacter();
-                    if (activeCharacter) {
-                        this.viewer.setActiveCharacterAppearance({
-                            color: activeCharacter.color,
-                            transform: activeCharacter.transform,
-                        });
-                        if (updateScene) this.updateCharacterScene();
-                    }
+                    if (activeCharacter && updateScene) this.updateCharacterScene();
 
                     if (recenterViewport) {
                         this.applyCameraToViewer(true);
@@ -16155,6 +16331,10 @@ class PoseStudioWidget {
     }
 
     syncToNode(fullCapture = false, options = {}) {
+        if (this._switchingCharacter) {
+            if (options.executionCapture) throw new Error("Pose Studio is still switching characters.");
+            return;
+        }
         if (this._poseDataRestoreError || this._poseDataRestorePending || this.node?._vnccsPoseAwaitingRestore) {
             if (options.executionCapture) throw new Error(this._poseDataRestoreError || "Pose Studio is still restoring the workflow.");
             return;
@@ -16169,8 +16349,6 @@ class PoseStudioWidget {
         if (animationMode && !this._applyingAnimationPose) this.captureAnimationEdits();
         if (animationMode && this.animationState?.basePose) this.stripSceneCameraFromPose(this.animationState.basePose);
         if (animationMode && !options.skipAnimationHistory) this.commitAnimationHistory();
-        this.captureActiveCharacterRuntime();
-        this.syncSharedTimelineFromActive();
         const animationCanCapture = animationMode && fullCapture;
         const poseManagerInterface = (
             this.interfaceMode === "manager"
@@ -16187,6 +16365,8 @@ class PoseStudioWidget {
             ? this.selectRandomDebugLibraryPose()
             : null;
         const isDebugExecution = requestedDebugExecution && !!debugPose;
+        if (!isDebugExecution) this.captureActiveCharacterRuntime();
+        this.syncSharedTimelineFromActive();
         const reusePoseManagerCaptures = (
             !animationMode
             && fullCapture
@@ -16357,12 +16537,13 @@ class PoseStudioWidget {
                             );
                         } else {
                             // Normal mode
-                            this._applyingAnimationPose = animationMode;
-                            this.viewer.setPose(capturePoses[i], true);
-                            this._applyingAnimationPose = false;
                             this.updateCharacterScene(animationMode
                                 ? { frame: i }
                                 : { poseIndex: i });
+                            this._applyingAnimationPose = animationMode;
+                            if (!animationMode) this.viewer.setSAMProjectionCameraFrame(null);
+                            this.viewer.setPose(capturePoses[i], true);
+                            this._applyingAnimationPose = false;
                             const poseCamera = resolveCaptureCameraParams(
                                 capturePoses[i]?.cameraParams,
                                 currentCaptureCamera,
@@ -16401,7 +16582,6 @@ class PoseStudioWidget {
                     this.activeTab = originalTab;
                     try {
                         // Restore original state and UI
-                        if (isDebugExecution) this.viewer.setSAMProjectionCameraFrame(previousSAMProjection);
                         this.viewer.updateLights(
                             isOriginalLighting
                                 ? [{ type: "ambient", color: "#ffffff", intensity: 1.0 }]
@@ -16411,9 +16591,11 @@ class PoseStudioWidget {
                         if (animationMode) {
                             this.applyAnimationFrame(this.animationState.currentFrame, { transient: true });
                         } else {
-                            this.viewer.setPose(this.poses[this.activeTab], true);
                             this.restoreActivePoseCameraParams({ updateViewer: false });
                             this.updateCharacterScene({ poseIndex: this.activeTab });
+                            this.viewer.setPose(this.poses[this.activeTab], true);
+                            this.viewer.setSAMProjectionCameraFrame(previousSAMProjection);
+                            this.syncCaptureLensControls();
                             this.refreshTabActiveState({ scroll: false });
                             this.updateRotationSliders();
                         }
@@ -17256,6 +17438,49 @@ app.registerExtension({
             } else {
                 await reportPoseStudioSyncFailure(nodeId, syncToken,
                     new Error("Pose Studio widget is unavailable. Keep the executing workflow open and reload ComfyUI before retrying."));
+            }
+        });
+
+        api.addEventListener("vnccs_apply_pose_prompt", async ({ detail }) => {
+            const { request_id: requestId, node_id: nodeId, prompt, timeout_ms: timeoutMs } = detail || {};
+            if (typeof requestId !== "string" || !/^[a-f0-9]{32}$/.test(requestId)) return;
+            const collectTargets = (graph, prefix = "") => (graph?._nodes || []).flatMap(node => {
+                const id = `${prefix}${node.id}`;
+                const widget = node.studioWidget;
+                if (widget && !widget._disposed) return [{ id, node }];
+                return collectTargets(node.subgraph, `${id}:`);
+            });
+            let result;
+            try {
+                const targets = nodeId == null
+                    ? collectTargets(app.rootGraph ?? app.graph)
+                    : [{ id: String(nodeId), node: findPoseStudioSyncNode(nodeId) }];
+                if (targets.length > 1) {
+                    result = {
+                        error: "Multiple Pose Studio nodes are open. Provide a node_id.",
+                        nodes: targets.slice(0, 32).map(({ id, node }) => ({
+                            node_id: id, title: String(node.title || "Pose Studio").slice(0, 64),
+                        })),
+                    };
+                } else {
+                    const target = targets[0];
+                    const widget = target?.node?.studioWidget;
+                    if (!widget) throw new Error("Open the requested Pose Studio node in the connected browser.");
+                    await widget.generatePoseFromPrompt(prompt, { signal: AbortSignal.timeout(timeoutMs) });
+                    result = { status: "applied", node_id: target.id };
+                }
+            } catch (error) {
+                result = { error: String(error?.message || "Pose Studio could not apply the pose.").slice(0, 2048) };
+            }
+            try {
+                const response = await api.fetchApi(`/vnccs/pose_studio/prompt_pose/${requestId}/result`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(result),
+                });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            } catch (error) {
+                console.warn("[VNCCS] PoseScript application acknowledgement failed:", error);
             }
         });
 

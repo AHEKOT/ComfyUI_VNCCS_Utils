@@ -69,6 +69,7 @@ test("switching tabs clears both image history stacks before another pose become
     });
     const w = Object.assign(Object.create(Widget.prototype), {
         viewer: v, activeTab: 0, poses: [v.visible, { bones: { head: [90, 0, 0] } }],
+        exportParams: { cam_view: null },
         stripSceneCameraFromPose: p => p, currentCameraParams: () => ({}), getPosePrompt: () => "",
         syncToNode: noop, refreshTabActiveState: noop, clearSAMCameraMode: noop, hideHandControlPopover: noop,
         syncPromptFieldToActiveTab: noop, restoreActivePoseCameraParams: noop,

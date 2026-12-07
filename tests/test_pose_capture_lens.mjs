@@ -3,9 +3,12 @@ import test from "node:test";
 import { createScene, Element } from "./helpers/pose_studio_scene.mjs";
 import {
     computeSubjectSizeDistance,
+    createDefaultAnimationState,
+    evaluateAnimationFrame,
     MIN_CAPTURE_FOV_DEG,
     normalizeCaptureLens,
     resolveCaptureCameraParams,
+    setTrackKeyframeFromEuler,
 } from "../web/pose_studio/animation.mjs";
 
 const noop = () => {};
@@ -1161,6 +1164,113 @@ test("an applied SAM camera blocks Align Camera to View and keeps the stored vie
     w.applyCameraToViewer(true);
     assertSameCamera(cameraState(viewer), aligned, "the aligned view returns after SAM");
     assert.equal(findButton(scene, "Align Camera to View").disabled, false);
+});
+
+test("each pose tab keeps its SAM framing when selected or captured in a batch", () => {
+    const scene = lensScene();
+    const { w, viewer } = scene;
+    viewer.setSAMProjectionCameraFrame({ fov: 30, cameraPosition: { x: 1, y: 4, z: 35 }, projection_zoom: 0.8 });
+    w.applyCameraToViewer(true);
+    const firstCamera = cameraState(viewer);
+
+    w.addTab();
+    viewer.setSAMProjectionCameraFrame({ fov: 30, cameraPosition: { x: -2, y: 2, z: 26 }, projection_zoom: 0.7 });
+    w.exportParams.cam_zoom = 1.55;
+    w.exportParams.cam_offset_y = 1.01;
+    w.persistActivePoseCameraParams();
+    w.applyCameraToViewer(true);
+    const secondCamera = cameraState(viewer);
+
+    w.switchTab(0);
+    assertSameCamera(cameraState(viewer), firstCamera, "first tab preview");
+    w.switchTab(1);
+    assertSameCamera(cameraState(viewer), secondCamera, "second tab preview");
+
+    scene.renders.length = 0;
+    w.syncToNode(true, { executionCapture: true, skipCaptureUpload: true });
+    assert.equal(scene.renders.length, 2);
+    assertSameCamera(scene.renders[0], firstCamera, "first output");
+    assertSameCamera(scene.renders[1], secondCamera, "second output");
+    assertSameCamera(cameraState(viewer), secondCamera, "preview after output");
+});
+
+test("a legacy pose uses its manual camera after a SAM projection in the same capture batch", () => {
+    const scene = lensScene();
+    const { w, viewer } = scene;
+    w.applyLibrarySAMProjection({ fov: 55, cameraPosition: { x: 1, y: 4, z: 35 } });
+    w.addTab();
+    slide(scene, "cam_fov_deg", 42);
+    w.switchTab(0);
+    delete w.poses[1].cameraParams.sam_projection;
+
+    scene.renders.length = 0;
+    w.syncToNode(true, { executionCapture: true, skipCaptureUpload: true });
+    assert.deepEqual(scene.renders.map(({ fov }) => fov), [55, 42]);
+    assert.equal(viewer.captureCamera.fov, 55);
+});
+
+test("SAM camera and pause controls follow their own pose tab", () => {
+    const scene = lensScene();
+    const { w, viewer } = scene;
+    w.exportParams.samApplyCamera = true;
+    slide(scene, "cam_fov_deg", 44);
+    w.applyLibrarySAMProjection({ fov: 55, cameraPosition: { x: 1, y: 4, z: 35 } });
+    w.addTab();
+    w.switchTab(0);
+    assert.equal(viewer.captureCamera.fov, 55);
+    assert.equal(w.exportWidgets.cam_fov_deg.disabled, true);
+    w._toggleSAMCameraDisplay();
+    assert.equal(viewer.captureCamera.fov, 44);
+    assert.equal(w.exportWidgets.cam_fov_deg.disabled, false);
+
+    w.switchTab(1);
+    w.switchTab(0);
+    assert.equal(viewer.captureCamera.fov, 44);
+    assert.equal(w._samCamBannerVisible, true);
+    w._toggleSAMCameraDisplay();
+    assert.equal(viewer.captureCamera.fov, 55);
+    assert.equal(w.exportWidgets.cam_fov_deg.disabled, true);
+});
+
+test("SAM-based animation uses the evaluated keyframe on the real rig", () => {
+    const { viewer } = createScene({ skinned: true });
+    const points = Array.from({ length: 127 }, (_, i) => [Math.sin(i), Math.cos(i * 0.4), i * 0.03]);
+    const rotations = points.map(() => [[1, 0, 0], [0, 1, 0], [0, 0, 1]]);
+    assert.equal(viewer._applyNativeSAMPose({
+        joint_coords: points, rest_joint_coords: points, joint_rotations: rotations, rest_joint_rotations: rotations,
+    }), true);
+    const animation = createDefaultAnimationState(viewer.getPose());
+    assert.ok(animation.basePose.samSource);
+    const expected = [10, 20, 30];
+    setTrackKeyframeFromEuler(animation, "lowerarm_l", 4, expected, "linear");
+
+    viewer.setPose(evaluateAnimationFrame(animation, 4), true);
+    viewer.getPose().bones.lowerarm_l.forEach((angle, index) => close(angle, expected[index]));
+});
+
+test("capture image size belongs to the selected character and pose tab", async () => {
+    const { w, context } = lensScene();
+    const first = w.getActiveCharacter();
+    const second = context.createPoseStudioCharacter({ index: 1, mesh: w.meshParams });
+    w.characters.push(second);
+    const sizes = [];
+    w.applyCapturedImageSize = (width, height) => sizes.push([width, height]) > 0;
+    w.rememberPoseImageSize(1024, 512);
+    w.setCaptureImageSize(true);
+    assert.deepEqual(sizes, [[1024, 512]]);
+
+    await w.selectCharacter(second.id);
+    w.setCaptureImageSize(true);
+    assert.deepEqual(sizes, [[1024, 512]]);
+    second.poses[0].samSource = { image_size: { width: 450, height: 700 } };
+    w.setCaptureImageSize(true);
+    assert.deepEqual(sizes, [[1024, 512], [450, 700]]);
+
+    await w.selectCharacter(first.id);
+    w.rememberPoseImageSize(700, 450);
+    w.addTab();
+    w.setCaptureImageSize(true);
+    assert.deepEqual(sizes, [[1024, 512], [450, 700]]);
 });
 
 test("Ctrl+Shift+F aligns only while Pose Studio has the interaction focus", () => {

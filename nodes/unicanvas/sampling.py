@@ -125,6 +125,16 @@ def _release_generation_sampling_refs(gen_settings: dict[str, Any], draw_id: str
 
 
 @contextlib.contextmanager
+def _sampling_image_progress(index: int, count: int):
+    previous = getattr(_COMFY_PROGRESS_LOCAL, "sampling_image", (0, 1))
+    _COMFY_PROGRESS_LOCAL.sampling_image = (index, count)
+    try:
+        yield
+    finally:
+        _COMFY_PROGRESS_LOCAL.sampling_image = previous
+
+
+@contextlib.contextmanager
 def _report_comfy_sampling_progress(draw_id: str, steps: int):
     """Forward ComfyUI's per-step ProgressBar updates of this thread to the draw progress.
 
@@ -137,17 +147,20 @@ def _report_comfy_sampling_progress(draw_id: str, steps: int):
         return
     original = getattr(comfy_utils, "PROGRESS_BAR_HOOK", None)
     owner = threading.get_ident()
+    index, count = getattr(_COMFY_PROGRESS_LOCAL, "sampling_image", (0, 1))
 
     def hook(*args: Any, **kwargs: Any):
         if threading.get_ident() == owner and len(args) >= 2:
             total = int(args[1] or steps or 1)
-            current = min(max(int(args[0]), 0), total)
+            current = index * total + min(max(int(args[0]), 0), total)
+            total *= count
             _set_draw_progress(draw_id, "sampling", 0.35 + 0.5 * (current / total), current, total, f"Sampling step {current}/{total}")
         if callable(original):
             return original(*args, **kwargs)
         return None
 
-    _set_draw_progress(draw_id, "sampling", 0.35, 0, steps, f"Sampling 0/{steps}")
+    completed = index * steps
+    _set_draw_progress(draw_id, "sampling", 0.35 + 0.5 * (index / count), completed, steps * count, f"Sampling {completed}/{steps * count}")
     comfy_utils.PROGRESS_BAR_HOOK = hook
     try:
         yield

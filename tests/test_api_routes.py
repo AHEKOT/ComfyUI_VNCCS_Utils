@@ -57,6 +57,7 @@ def test_all_original_urls_methods_and_handler_registration_survive(tmp_path):
     expected = json.loads((ROOT / "tests/fixtures/api/routes.json").read_text())
     assert sorted(handlers) == sorted([tuple(entry) for entry in expected] + [
         ("POST", "/vnccs/unicanvas_state_delete"),
+        ("GET", "/api/vnccs/pose_library/get/{name}"),
         ("POST", "/api/vnccs/pose_sync/upload_capture"),
     ])
     assert all(inspect.iscoroutinefunction(handler) for handler in handlers.values())

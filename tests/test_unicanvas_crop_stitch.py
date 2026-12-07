@@ -128,8 +128,6 @@ def test_qwen_inpaint_keeps_bbox_geometry_and_composites_the_feathered_result(us
         return {"filename": prefix}
     monkeypatch.setattr(draw_pipeline, "_save_temp_image", save)
     monkeypatch.setattr(draw_pipeline, "_set_draw_progress", lambda *args: None)
-    monkeypatch.setattr(draw_pipeline, "_pil_rgba_to_image_tensor", lambda image: np.asarray(image)[None])
-    monkeypatch.setattr(draw_pipeline.torch, "cat", np.concatenate, raising=False)
     result = pipeline.save_result()
     assert (result["inference_width"], result["inference_height"]) == mask.size
     assert saved[0].size == saved[1].size == ctx.output_size
@@ -142,7 +140,7 @@ def test_qwen_inpaint_keeps_bbox_geometry_and_composites_the_feathered_result(us
     assert np.all(paste[top:bottom, left:right] == 255)
     y = int(80 * canvas_scale)
     assert 0 < paste[y, left - 7] < paste[y, left - 1] < 255
-    pixels = result["tensor"][0]
+    pixels = result["tensor"][0].mul(255).round().byte().numpy()
     assert tuple(pixels[y, int(230 * canvas_scale)]) == (255, 0, 0, 255), "generated pixels keep bbox coordinates"
     assert tuple(pixels[y, int(260 * canvas_scale)]) == (0, 255, 0, 255)
     outside = paste == 0
