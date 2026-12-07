@@ -10,7 +10,7 @@ import {
     POSE_STUDIO_CAPTURE_FOV,
     PoseViewerCore,
     buildEquivalentPerspectiveProjectionFrame,
-} from "./pose_studio/core.js?v=20261107.1";
+} from "./pose_studio/core.js?v=20261207.2";
 import {
     cameraPromptToSkydomeRotation,
 } from "./camera_control/utils.mjs";
@@ -96,7 +96,7 @@ import {
     setTrackKeyframeFromEuler,
 } from "./pose_studio/animation.mjs?v=20261107.1";
 
-const VNCCS_POSE_MORPH_WORKER_URL = new URL("./pose_studio/morph_worker.js", import.meta.url);
+const VNCCS_POSE_MORPH_WORKER_URL = new URL("./pose_studio/morph_worker.js?v=20261207.1", import.meta.url);
 let VNCCS_SHARED_MORPH_WORKER = null;
 let VNCCS_SHARED_MORPH_WORKER_FAILED = false;
 let VNCCS_SHARED_MORPH_WORKER_WARMED = false;
@@ -8527,6 +8527,10 @@ class PoseStudioWidget {
     applyAgeCameraFit() {
         if (!this.viewer?.computeModelFitFraming) return false;
         if (!this.viewer?.isInitialized?.()) return false;
+        if (this.viewer._getNativeSAMSource?.()) {
+            this.syncMeshProportionSlidersFromViewer();
+            return true;
+        }
 
         const activeCharacter = this.getActiveCharacter();
         if (activeCharacter) {
@@ -8540,6 +8544,7 @@ class PoseStudioWidget {
 
         for (let i = 0; i < this.poses.length; i++) {
             const pose = this.poses[i] || {};
+            if (pose.samSource) continue;
             const camera = pose.cameraParams || {};
 
             this.viewer.setPose(pose, true);
@@ -10796,7 +10801,10 @@ class PoseStudioWidget {
         const isCurrent = () => !this._disposed && token === this._libraryLoadToken
             && characterId === this.activeCharacterId && tab === this.activeTab;
         try {
-            const meshData = await this.fetchSAM3DRenderMesh(activePose, { modelSessionId });
+            const meshData = await this.fetchSAM3DRenderMesh(activePose, {
+                modelSessionId,
+                nativeProjection: activePose.sam3d_pose_fit_source === "native_projection",
+            });
             if (!isCurrent()) return false;
             this._lastSAM3DMeshData = meshData;
             const ok = this.viewer.setSAMMeshOverlayData(meshData, activePose);
@@ -10810,7 +10818,7 @@ class PoseStudioWidget {
         }
     }
 
-    async fetchSAM3DRenderMesh(poseData, { signal = null, modelSessionId = null } = {}) {
+    async fetchSAM3DRenderMesh(poseData, { signal = null, modelSessionId = null, nativeProjection = false } = {}) {
         const response = await api.fetchApi("/vnccs/sam3d/render_mesh_overlay", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -10820,6 +10828,7 @@ class PoseStudioWidget {
                 pose_adjust: 0.0,
                 keep_models_loaded: this.exportParams.keep_models_loaded === true,
                 model_session_id: modelSessionId,
+                native_projection: nativeProjection,
             }),
             signal,
         });
@@ -10831,6 +10840,15 @@ class PoseStudioWidget {
     }
 
     buildSAM3DFittedPoseData(poseData, meshData) {
+        if (meshData?.native_projection && poseData) {
+            return {
+                ...poseData,
+                joint_coords: meshData.joint_coords,
+                joint_rotations: meshData.joint_rotations,
+                canonical_keypoints_3d: meshData.canonical_keypoints_3d,
+                sam3d_pose_fit_source: "native_projection",
+            };
+        }
         const fittedJointCoords = meshData?.fitted_joint_coords;
         if (!poseData || !Array.isArray(fittedJointCoords)) return poseData;
         return {
@@ -10840,9 +10858,14 @@ class PoseStudioWidget {
         };
     }
 
-    async prepareSAM3DRenderFit(poseData, { signal = null, reportError = true, modelSessionId = null } = {}) {
+    async prepareSAM3DRenderFit(poseData, { signal = null, reportError = true, modelSessionId = null, nativeProjection = true } = {}) {
         try {
-            const meshData = await this.fetchSAM3DRenderMesh(poseData, { signal, modelSessionId });
+            const meshData = await this.fetchSAM3DRenderMesh(poseData, {
+                signal,
+                modelSessionId,
+                nativeProjection: nativeProjection && poseData?.rest_joint_coords?.length === 127
+                    && poseData?.rest_joint_rotations?.length === 127,
+            });
             return {
                 meshData,
                 poseData: this.buildSAM3DFittedPoseData(poseData, meshData),
@@ -10890,7 +10913,7 @@ class PoseStudioWidget {
         const token = this._libraryLoadToken;
         const characterId = this.activeCharacterId;
         const tab = this.activeTab;
-        const fitData = await this.prepareSAM3DRenderFit(poseData, { modelSessionId });
+        const fitData = await this.prepareSAM3DRenderFit(poseData, { modelSessionId, nativeProjection: false });
         if (this._disposed || token !== this._libraryLoadToken
             || characterId !== this.activeCharacterId || tab !== this.activeTab) return false;
         const poseForAnalysis = fitData?.poseData || poseData;
@@ -10990,7 +11013,7 @@ class PoseStudioWidget {
         if (!meshData || !this.viewer?.setSAMMeshOverlayData) return false;
         const ok = this.viewer.setSAMMeshOverlayData(meshData, poseData);
         this.viewer.setSAMMeshOverlayVisible?.(!!this.exportParams.debugShowSAMMeshOverlay);
-        if (ok && this.viewer.fitCurrentPoseToSAMMeshOverlay) {
+        if (ok && !meshData.native_projection && this.viewer.fitCurrentPoseToSAMMeshOverlay) {
             return this.viewer.fitCurrentPoseToSAMMeshOverlay(
                 0,
                 { poseData, dispatchPoseChange: options.dispatchPoseChange !== false },
@@ -11355,6 +11378,7 @@ class PoseStudioWidget {
                         signal,
                         reportError: false,
                         modelSessionId,
+                        nativeProjection: false,
                     });
                 assertCurrent();
                 const poseForImport = fitData?.poseData || poseData;

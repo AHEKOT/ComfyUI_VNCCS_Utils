@@ -289,6 +289,7 @@ def _extract_pose_json(image_tensor):
 @progress.model_operation
 def process_pose_json_to_overlay_mesh(
     pose_data, body_preset=None, pose_adjust=0.0, *, keep_models_loaded=False, model_session_id=None,
+    native_projection=False,
 ):
     """Build the same postprocessed MHR mesh used by the SAM render node.
 
@@ -296,10 +297,12 @@ def process_pose_json_to_overlay_mesh(
     without relying on a 2D render screenshot.
     """
     with _pose_model_lifetime(keep_models_loaded, model_session_id):
+        if native_projection:
+            return _build_overlay_mesh(pose_data, body_preset, pose_adjust, native_projection=True)
         return _build_overlay_mesh(pose_data, body_preset, pose_adjust)
 
 
-def _build_overlay_mesh(pose_data, body_preset, pose_adjust):
+def _build_overlay_mesh(pose_data, body_preset, pose_adjust, *, native_projection=False):
     try:
         import os
         import torch
@@ -356,6 +359,11 @@ def _build_overlay_mesh(pose_data, body_preset, pose_adjust):
         shape_params[0, i] = shape_axes[i] * shape_norm[i] * shape_sign[i]
     scale_params = torch.zeros((1, mhr_head.num_scale_comps), dtype=torch.float32, device=device)
 
+    if native_projection:
+        shape_params = _to_batched_tensor(payload.get("shape_params"), device, width=mhr_head.num_shape_comps)
+        scale_params = _to_batched_tensor(payload.get("scale_params"), device, width=mhr_head.num_scale_comps)
+        expr_params = _to_batched_tensor(payload.get("expr_params"), device, width=mhr_head.num_face_comps)
+
     with torch.no_grad():
         mhr_out = mhr_head.mhr_forward(
             global_trans=global_trans,
@@ -365,9 +373,26 @@ def _build_overlay_mesh(pose_data, body_preset, pose_adjust):
             scale_params=scale_params,
             shape_params=shape_params,
             expr_params=expr_params,
+            return_keypoints=native_projection,
             return_joint_rotations=True,
             return_joint_coords=True,
         )
+
+    if native_projection:
+        verts, keypoints, joints, rotations = mhr_out
+        return {
+            "native_projection": True,
+            "vertices": verts[0].detach().cpu().tolist(),
+            "faces": mhr_head.faces.detach().cpu().tolist(),
+            "joint_coords": joints[0].detach().cpu().tolist(),
+            "joint_rotations": rotations[0].detach().cpu().tolist(),
+            "canonical_keypoints_3d": keypoints[0, :70].detach().cpu().tolist(),
+            "render_frame": {
+                "image_size": payload.get("image_size"),
+                "focal_length": payload.get("focal_length"),
+                "camera": payload.get("camera"),
+            },
+        }
 
     verts = mhr_out[0]
     joint_rots = None

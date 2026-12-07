@@ -229,6 +229,7 @@ def _vnccs_register_sam3d_pose_import():
                     pose_adjust=pose_adjust,
                     keep_models_loaded=data.get("keep_models_loaded") is True,
                     model_session_id=model_session_id,
+                    native_projection=data.get("native_projection") is True,
                 )
 
             mesh_data = await asyncio.to_thread(build_overlay)
