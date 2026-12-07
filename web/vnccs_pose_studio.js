@@ -6610,7 +6610,7 @@ class PoseStudioWidget {
         return pose;
     }
 
-    captureActiveCharacterRuntime({ captureViewer = true } = {}) {
+    captureActiveCharacterRuntime({ captureViewer = !this._switchingCharacter } = {}) {
         const character = this.getActiveCharacter();
         if (!character) return null;
 
@@ -7037,7 +7037,8 @@ class PoseStudioWidget {
             if (!isCurrent()) return false;
             await this.waitForMorphIdle();
             if (!isCurrent()) return false;
-            this.captureActiveCharacterRuntime();
+            // The outgoing rig still owns the viewport at this point.
+            this.captureActiveCharacterRuntime({ captureViewer: true });
             this.syncSharedTimelineFromActive();
             if (this.viewer?.isInitialized?.()) {
                 this.viewer.upsertPassiveCharacterFromActive(previous.id, {
@@ -7048,6 +7049,7 @@ class PoseStudioWidget {
             }
 
             this.ensureCharacterRuntime(target);
+            const previousCamera = this.currentCameraParams();
             this.activeCharacterId = target.id;
             this.meshParams = target.mesh;
             this.poses = target.poses;
@@ -7074,13 +7076,31 @@ class PoseStudioWidget {
                 this.exportParams.cam_yaw_deg = targetCamera.yaw_deg;
                 this.exportParams.cam_pitch_deg = targetCamera.pitch_deg;
             }
-            this.viewer?.removePassiveCharacter?.(target.id);
-
             const meshChanged = JSON.stringify(previous.mesh || {}) !== JSON.stringify(target.mesh || {});
             if (meshChanged && this.viewer?.isInitialized?.()) {
-                await this.loadModel(false, false, { updateScene: rebuildScene });
+                try {
+                    const loaded = await this.loadModel(false, false, { updateScene: rebuildScene });
+                    if (loaded === false && isCurrent()) throw new Error("MakeHuman model did not finish loading.");
+                } catch (error) {
+                    if (!isCurrent()) return false;
+                    this.activeCharacterId = previous.id;
+                    this.meshParams = previous.mesh;
+                    this.poses = previous.poses;
+                    this.animationState = previous.animationState;
+                    this.exportParams.cam_offset_x = previousCamera.offset_x;
+                    this.exportParams.cam_offset_y = previousCamera.offset_y;
+                    this.exportParams.cam_zoom = previousCamera.zoom;
+                    this.exportParams.cam_yaw_deg = previousCamera.yaw_deg;
+                    this.exportParams.cam_pitch_deg = previousCamera.pitch_deg;
+                    this.applyMeshProportionsToViewer();
+                    this.viewer.removePassiveCharacter?.(previous.id);
+                    this.syncCharacterEditorControls();
+                    this.showMessage(`Failed to switch character: ${error?.message || error}`, true);
+                    return false;
+                }
             }
             if (!isCurrent()) return false;
+            this.viewer?.removePassiveCharacter?.(target.id);
 
             const pose = this.characterPoseForScene(target);
             this.viewer?.setPose?.(pose, true);
@@ -7097,9 +7117,6 @@ class PoseStudioWidget {
             this.syncPromptFieldToActiveTab();
             this.syncCharacterEditorControls();
             if (rebuildScene) this.updateCharacterScene();
-            this.renderCharactersUI();
-            if (sync) this.syncToNode(false, { skipCapture: true, skipAnimationHistory: true });
-            return true;
         } finally {
             this._switchingCharacter = false;
             if (!this._disposed) {
@@ -7107,6 +7124,8 @@ class PoseStudioWidget {
                 this.renderCharactersUI();
             }
         }
+        if (sync && isCurrent()) this.syncToNode(false, { skipCapture: true, skipAnimationHistory: true });
+        return true;
     }
 
     hydrateCharacterSceneModels({ showOverlay = true, recenterViewport = true } = {}) {
@@ -16249,6 +16268,10 @@ class PoseStudioWidget {
     }
 
     syncToNode(fullCapture = false, options = {}) {
+        if (this._switchingCharacter) {
+            if (options.executionCapture) throw new Error("Pose Studio is still switching characters.");
+            return;
+        }
         if (this._poseDataRestoreError || this._poseDataRestorePending || this.node?._vnccsPoseAwaitingRestore) {
             if (options.executionCapture) throw new Error(this._poseDataRestoreError || "Pose Studio is still restoring the workflow.");
             return;
