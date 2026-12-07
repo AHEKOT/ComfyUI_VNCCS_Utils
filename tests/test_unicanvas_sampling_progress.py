@@ -8,7 +8,7 @@ from helpers.unicanvas_package import load_unicanvas_package
 load_unicanvas_package("nodes")
 
 from nodes.unicanvas import progress
-from nodes.unicanvas.sampling import _report_comfy_sampling_progress, _sampling_image_progress
+from nodes.unicanvas.sampling import _report_comfy_sampling_progress
 
 
 @pytest.mark.parametrize("error", [RuntimeError("out of memory"), type("InterruptProcessingException", (Exception,), {})("stopped")])
@@ -55,19 +55,15 @@ def test_inpaint_node_failure_propagates_without_manual_encode_retry(monkeypatch
     assert calls == ["InpaintModelConditioning"]
 
 
-@pytest.mark.parametrize("image_index,image_count", [(0, 1), (1, 3)])
-def test_comfy_progress_bar_updates_reach_the_draw_progress(monkeypatch, image_index, image_count):
+def test_comfy_progress_bar_updates_reach_the_draw_progress(monkeypatch):
     seen = []
     utils = types.ModuleType("comfy.utils")
     utils.PROGRESS_BAR_HOOK = lambda *args: seen.append(args)
     monkeypatch.setitem(sys.modules, "comfy.utils", utils)
     monkeypatch.setitem(sys.modules, "comfy", types.SimpleNamespace(utils=utils))
-    with _sampling_image_progress(image_index, image_count), _report_comfy_sampling_progress("draw-x", 4):
-        start = progress._get_draw_progress("draw-x")
+    with _report_comfy_sampling_progress("draw-x", 4):
         utils.PROGRESS_BAR_HOOK(1, 4, None, None)
         state = progress._get_draw_progress("draw-x")
-    assert (start["step"], start["steps"]) == (4 * image_index, 4 * image_count)
-    assert (state["step"], state["steps"], state["stage"]) == (4 * image_index + 1, 4 * image_count, "sampling")
-    assert state["progress"] > start["progress"]
+    assert (state["step"], state["steps"], state["stage"]) == (1, 4, "sampling")
     assert seen, "the original ComfyUI hook must still run"
     assert utils.PROGRESS_BAR_HOOK is not None and len(seen) == 1

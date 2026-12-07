@@ -38,7 +38,6 @@ class VNCCS_UniCanvas:
 
     RETURN_TYPES = ("IMAGE",)
     RETURN_NAMES = ("image",)
-    OUTPUT_IS_LIST = (True,)
     FUNCTION = "export_state"
     CATEGORY = "VNCCS/canvas"
 
@@ -76,7 +75,7 @@ class VNCCS_UniCanvas:
 
     def export_state(self, unicanvas_state: str = "{}", config=None, unique_id: str | None = None):
         if config is None:
-            return ([_render_unicanvas_state_to_image_tensor(unicanvas_state)],)
+            return (_render_unicanvas_state_to_image_tensor(unicanvas_state),)
         state = _load_unicanvas_state(unicanvas_state)
         settings = state.get("settings") if isinstance(state.get("settings"), dict) else {}
         draw_id = str(settings.get("draw_id") or f"uc-graph-{unique_id or 'node'}")
@@ -85,7 +84,7 @@ class VNCCS_UniCanvas:
             # A plain ComfyUI Queue Prompt carries no fresh composition: the widget releases
             # queued_draw as soon as a queued draw settles, so the node renders the canvas state
             # rather than failing the whole prompt.
-            return ([_render_unicanvas_state_to_image_tensor(unicanvas_state)],)
+            return (_render_unicanvas_state_to_image_tensor(unicanvas_state),)
         if queued_draw.get("pose_edit") and isinstance(queued_draw.get("positive"), str):
             settings = {**settings, "positive": queued_draw["positive"]}
         payload = {
@@ -110,8 +109,7 @@ class VNCCS_UniCanvas:
                 payload[key] = queued_draw[key]
         result = _run_unicanvas_draw(payload)
         _store_draw_result(draw_id, {"images": result.get("images") or [], "mask": result.get("mask")})
-        images = result.get("tensors")
-        return (images if images is not None else [result["tensor"]],)
+        return (result["tensor"],)
 
 
 NODE_CLASS_MAPPINGS = {

@@ -2,22 +2,22 @@
  * VNCCS UniCanvas - in-node infinite canvas for SDXL img2img/inpaint.
  */
 
-import { UniCanvasPoseEditor } from "./unicanvas/pose.mjs?v=1796576669385";
-import { POSE_ICON, isImageLayer, serializePose, poseGenerationLayer, poseCharacterIssue, mergePoseCache } from "./unicanvas/pose_state.mjs?v=1796576669385";
+import { UniCanvasPoseEditor } from "./unicanvas/pose.mjs?v=1795000443103";
+import { POSE_ICON, isImageLayer, serializePose, poseGenerationLayer, poseCharacterIssue, mergePoseCache } from "./unicanvas/pose_state.mjs?v=1795000443103";
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { PanoramaOrbitControl, snapAxisAngles } from "./unicanvas/panorama_orbit.mjs?v=1796576669385";
-import { DEFAULT_PANORAMA_CAMERA, PANORAMA_MAX_VIEW, PanoramaDocument, normalizePanorama, isPanoramaCandidate, trimPanoramaHistory } from "./unicanvas/panorama.mjs?v=1796576669385";
+import { PanoramaOrbitControl, snapAxisAngles } from "./unicanvas/panorama_orbit.mjs?v=1795000443103";
+import { DEFAULT_PANORAMA_CAMERA, PANORAMA_MAX_VIEW, PanoramaDocument, normalizePanorama, isPanoramaCandidate, trimPanoramaHistory } from "./unicanvas/panorama.mjs?v=1795000443103";
 import { installCustomSelects } from "./shared/custom_select.mjs?v=20261104-scaled-menu";
-import { installUniCanvasInputTools } from "./unicanvas/input_tools.mjs?v=1796576669385";
-import { canvasRequest, installCanvasDocuments } from "./unicanvas/documents.mjs?v=1796576669385";
-import { installUniCanvasLayerTools, compositeBlendModeToPsd } from "./unicanvas/layer_tools.mjs?v=1796576669385";
-import { MODEL_MEMORY_ASSET_FIELDS, sharedModelMemory } from "./unicanvas/model_memory.mjs?v=1796576669385";
-import { installInferenceScaleEdit, inferenceScaleMegapixels, inferenceScaleFromMegapixels, INFERENCE_SCALE_MP_MIN, INFERENCE_SCALE_MP_MAX, INFERENCE_SCALE_MP_STEP } from "./unicanvas/scale_edit.mjs?v=1796576669385";
-import { buildRemoveBgSettings } from "./unicanvas/remove_bg.mjs?v=1796576669385";
-import { AUTO_NAME_MODEL_SETTING, AUTO_NAME_MODELS, AUTO_NAME_SETTING, maybeAutoNameLayer, resolveAutoNameModel } from "./unicanvas/naming.mjs?v=1796576669385";
-import { pickRenderLodScale } from "./unicanvas/render_lod.mjs?v=1796576669385";
-import { loadConfigReferences, resolveConfigDrawSettings } from "./unicanvas/config_bridge.mjs?v=1796576669385";
+import { installUniCanvasInputTools } from "./unicanvas/input_tools.mjs?v=1795000443103";
+import { canvasRequest, installCanvasDocuments } from "./unicanvas/documents.mjs?v=1795000443103";
+import { installUniCanvasLayerTools, compositeBlendModeToPsd } from "./unicanvas/layer_tools.mjs?v=1795000443103";
+import { MODEL_MEMORY_ASSET_FIELDS, sharedModelMemory } from "./unicanvas/model_memory.mjs?v=1795000443103";
+import { installInferenceScaleEdit, inferenceScaleMegapixels, inferenceScaleFromMegapixels, INFERENCE_SCALE_MP_MIN, INFERENCE_SCALE_MP_MAX, INFERENCE_SCALE_MP_STEP } from "./unicanvas/scale_edit.mjs?v=1795000443103";
+import { buildRemoveBgSettings } from "./unicanvas/remove_bg.mjs?v=1795000443103";
+import { AUTO_NAME_MODEL_SETTING, AUTO_NAME_MODELS, AUTO_NAME_SETTING, maybeAutoNameLayer, resolveAutoNameModel } from "./unicanvas/naming.mjs?v=1795000443103";
+import { pickRenderLodScale } from "./unicanvas/render_lod.mjs?v=1795000443103";
+import { loadConfigReferences, resolveConfigDrawSettings } from "./unicanvas/config_bridge.mjs?v=1795000443103";
 import {
   EMPTY_CROP,
   TRANSFORM_MODE_LABELS,
@@ -49,11 +49,11 @@ import {
   snapAngle,
   transformDraftBounds,
   translateQuad,
-} from "./unicanvas/transform.mjs?v=1796576669385";
+} from "./unicanvas/transform.mjs?v=1795000443103";
 import {
   forceUniCanvasPresetModelSettings,
   getUniCanvasPresetModelName,
-} from "./unicanvas/presets.mjs?v=1796576669385";
+} from "./unicanvas/presets.mjs?v=1795000443103";
 import {
   buildUniCanvasBboxCompositeCanvas,
   installUniCanvasWidgetModes,
@@ -62,10 +62,10 @@ import {
   syncUniCanvasStandaloneSidebarTab,
   teardownUniCanvasWidgetModes,
   UNICANVAS_STANDALONE_SETTING_ID,
-} from "./unicanvas/modes.mjs?v=1796576669385";
-import { UNICANVAS_QWEN21_MODULE } from "./unicanvas/qwen21.mjs?v=1796576669385";
-import { installUniCanvasHelpTooltips } from "./unicanvas/help.mjs?v=1796576669385";
-import { MODEL_DEPENDENCIES_CSS, checkModelDependencies, disposeModelDependencies } from "./unicanvas/model_dependencies.mjs?v=1796576669385";
+} from "./unicanvas/modes.mjs?v=1795000443103";
+import { UNICANVAS_QWEN21_MODULE } from "./unicanvas/qwen21.mjs?v=1795000443103";
+import { installUniCanvasHelpTooltips } from "./unicanvas/help.mjs?v=1795000443103";
+import { MODEL_DEPENDENCIES_CSS, checkModelDependencies, disposeModelDependencies } from "./unicanvas/model_dependencies.mjs?v=1795000443103";
 
 // ---------------------------------------------------------------------------
 // Staleness gate: keep the tab's extension code in sync with the files on disk
@@ -78,7 +78,7 @@ import { MODEL_DEPENDENCIES_CSS, checkModelDependencies, disposeModelDependencie
 // This probe fetches the served entry with cache: "no-store", compares
 // versions, and reloads the page once when they differ (a sessionStorage guard
 // prevents reload loops; matching versions clear it again).
-const VNCCS_UNICANVAS_VERSION = "1796576669385";
+const VNCCS_UNICANVAS_VERSION = "1795000443103";
 (() => {
   if (typeof window === "undefined" || typeof sessionStorage === "undefined") return;
   const guardKey = "vnccs-unicanvas-version-reload";
@@ -128,8 +128,8 @@ const VNCCS_UNICANVAS_VERSION = "1796576669385";
     event.preventDefault();
   }, true);
 })();
-import { PROMPT_GUIDE_CSS, indexModelDescriptors, promptGuideText, referenceConventionHint, referenceSlotName, renderPromptGuide, resolvePromptGuide } from "./unicanvas/prompt_guide.mjs?v=1796576669385";
-import { PROMPT_ENHANCE_CSS, bindEnhanceSettingsReader, buildPromptEnhanceSettings, installPromptEnhance, promptEnhancePayload, promptEnhanceSettingDefs, stripEnhanceSettings, syncPromptEnhance } from "./unicanvas/prompt_enhance.mjs?v=1796576669385";
+import { PROMPT_GUIDE_CSS, indexModelDescriptors, promptGuideText, referenceConventionHint, referenceSlotName, renderPromptGuide, resolvePromptGuide } from "./unicanvas/prompt_guide.mjs?v=1795000443103";
+import { PROMPT_ENHANCE_CSS, bindEnhanceSettingsReader, buildPromptEnhanceSettings, installPromptEnhance, promptEnhancePayload, promptEnhanceSettingDefs, stripEnhanceSettings, syncPromptEnhance } from "./unicanvas/prompt_enhance.mjs?v=1795000443103";
 
 const VNCCS_DONATE_BANNER_URL = new URL("./shared/assets/VNCCS_Donate_Button.png", import.meta.url).href;
 
@@ -286,7 +286,7 @@ const STYLES = `
 .vnccs-uc-field { display:flex; flex-direction:column; gap:4px; min-width:62px; color:var(--uc-muted); }
 .vnccs-uc-field.inline { flex-direction:row; align-items:center; }
 .vnccs-uc-range { width:82px; accent-color:var(--uc-accent); }
-.vnccs-uc-mode-loader-row, .vnccs-uc-qwen21-cache { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:6px; }
+.vnccs-uc-mode-loader-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:6px; }
 .vnccs-uc-generation-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px 8px; padding-top:2px; }
 .vnccs-uc-generation-grid .wide { grid-column:1 / -1; }
 .vnccs-uc-stack { display:flex; flex-direction:column; gap:6px; padding:8px; }
@@ -301,7 +301,7 @@ const STYLES = `
 /* While a linked config supplies the model assets, the Mode list is the only family picker left, so
    its panel stays open in Presets mode collapsed to the Mode field (Loader + asset pickers stay in
    the Custom tab). Without a linked config the class is never applied. */
-.vnccs-uc-model-panel.vnccs-uc-mode-only > :not(.vnccs-uc-infer-scale, .vnccs-uc-qwen21-cache) { display:none; }
+.vnccs-uc-model-panel.vnccs-uc-mode-only > :not(.vnccs-uc-infer-scale) { display:none; }
 /* Linked config: model, family, turbo, LoRAs and references all come from it, so their controls are gone.
    Left: prompts, denoise, inference scale, steps, sampler, scheduler, CFG and seed. */
 .vnccs-uc-config-linked .vnccs-uc-model-tabs,
@@ -894,11 +894,6 @@ function getUniCanvasModelLoader(loaderType) {
   return UNICANVAS_MODEL_LOADERS[key] || UNICANVAS_MODEL_LOADERS.checkpoint;
 }
 
-const QWEN21_CACHE_OPTIONS = {
-  qwen21_cache_device: { auto: "Auto", gpu: "GPU", cpu: "CPU", off: "Off" },
-  qwen21_cache_dtype: { default: "Default", int8: "INT8", int4: "INT4" },
-};
-
 function makeDefaultUniCanvasSettings() {
   return {
     ...UNICANVAS_MODEL_MODULES.sdxl.defaults,
@@ -914,8 +909,6 @@ function makeDefaultUniCanvasSettings() {
     auto_name_layers: false,
     remove_bg_edit_model: "qwen_image21",
     edit_reference_images: [],
-    qwen21_cache_device: "auto",
-    qwen21_cache_dtype: "default",
     qwen21_turbo_enabled: false,
     qwen21_turbo_previous_settings: null,
     minimax_h3_frame_count: 5,
@@ -1325,8 +1318,6 @@ class UniCanvasWidget {
           ${this._escape(field.label)}<select class="vnccs-uc-select" data-setting="${this._escape(field.setting)}"></select>
         </label>`)
     ).join("");
-    const cacheOptions = (key) => Object.entries(QWEN21_CACHE_OPTIONS[key])
-      .map(([value, label]) => `<option value="${value}">${label}</option>`).join("");
     this.promptBox.innerHTML = `
       <div class="vnccs-uc-field">
         <div class="vnccs-uc-prompt-head"><span>Prompt</span><button class="vnccs-uc-prompt-help" type="button" data-action="prompt-help" data-prompt-help aria-expanded="false" aria-label="How to prompt this model" title="How to prompt this model">?</button></div>
@@ -1356,10 +1347,6 @@ class UniCanvasWidget {
           <label class="vnccs-uc-field" data-config-override>Loader<select class="vnccs-uc-select" data-setting="model_loader">${modelLoaderOptions}</select></label>
         </div>
         <label class="vnccs-uc-infer-scale"><span>Inference scale</span><input class="vnccs-uc-range" data-setting="inference_scale" type="range" min="0.5" max="3" step="0.05" value="${this.formatSettingNumber(Math.min(3, Math.max(0.5, Number(this.settings.inference_scale) || 1)), 3)}"><span class="vnccs-uc-infer-size" data-inference-size></span></label>
-        <div class="vnccs-uc-qwen21-cache" data-qwen21-cache hidden>
-          <label class="vnccs-uc-field">KV cache device<select class="vnccs-uc-select" data-setting="qwen21_cache_device">${cacheOptions("qwen21_cache_device")}</select></label>
-          <label class="vnccs-uc-field">KV cache precision<select class="vnccs-uc-select" data-setting="qwen21_cache_dtype">${cacheOptions("qwen21_cache_dtype")}</select></label>
-        </div>
         ${loaderFields}
         <label class="vnccs-uc-field" data-family-field="krea2_edit" data-config-override title="Krea2 Identity Edit adapter: required for editing with this model">
           Edit LoRA<select class="vnccs-uc-select" data-setting="krea2_edit_lora_name"></select>
@@ -3172,7 +3159,7 @@ class UniCanvasWidget {
     const configLinked = this._isConfigLinked();
     this.container.querySelectorAll("[data-model-panel]").forEach((panel) => {
       const panelMode = panel.dataset.modelPanel;
-      // Linked: only the Custom panel stays, with the local inference controls.
+      // Linked: only the Custom panel stays, cut down to the inference scale row.
       panel.classList.toggle("vnccs-uc-mode-only", configLinked && panelMode === "custom");
       panel.style.display = configLinked ? (panelMode === "custom" ? "" : "none") : (panelMode === mode ? "" : "none");
     });
@@ -3220,14 +3207,6 @@ class UniCanvasWidget {
     this.syncConfigOverride();
     const h3Panel = this.container.querySelector("[data-h3-panel]");
     const moduleKey = getUniCanvasModelModule(this.settings.generation_mode).key;
-    const cacheRow = this.container.querySelector("[data-qwen21-cache]");
-    if (cacheRow) {
-      const presetMode = !configLinked && mode === "presets" ? this.getActivePreset()?.settings?.generation_mode : null;
-      cacheRow.hidden = getUniCanvasModelModule(presetMode || moduleKey).key !== "qwen_image21";
-      const panelMode = configLinked ? "custom" : mode;
-      const scale = this.container.querySelector(`[data-model-panel="${panelMode}"] .vnccs-uc-infer-scale`);
-      if (scale && scale.nextElementSibling !== cacheRow) scale.after(cacheRow);
-    }
     if (h3Panel) {
       const h3Active = moduleKey === "minimax_h3";
       h3Panel.style.display = h3Active ? "" : "none";
@@ -3563,10 +3542,6 @@ class UniCanvasWidget {
 
   normalizeGenerationSettings() {
     this.forceSelectedPresetModelSettings();
-    for (const [key, options] of Object.entries(QWEN21_CACHE_OPTIONS)) {
-      const choices = Object.keys(options);
-      if (!choices.includes(this.settings[key])) this.settings[key] = choices[0];
-    }
     // Stored scales remain side multipliers; the standalone UI uses VNCCS megapixel steps.
     this.settings.inference_scale = Math.min(3, Math.max(0.5, Number(this.settings.inference_scale) || 1));
     if (this.standalone) this.settings.inference_scale = inferenceScaleFromMegapixels(inferenceScaleMegapixels(this.settings.inference_scale));
