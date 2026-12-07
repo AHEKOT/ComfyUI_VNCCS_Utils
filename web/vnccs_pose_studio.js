@@ -15230,6 +15230,14 @@ class PoseStudioWidget {
 
                 // Apply pose immediately (no timeout/flicker)
                 if (this.viewer.isInitialized()) {
+                    const activeCharacter = this.getActiveCharacter();
+                    if (activeCharacter) {
+                        // A restored SAM projection is computed in the positioned rig's world space.
+                        this.viewer.setActiveCharacterAppearance({
+                            color: activeCharacter.color,
+                            transform: this.characterTransformForScene(activeCharacter),
+                        });
+                    }
                     if (this.isAnimationMode()) {
                         this.applyAnimationFrame(this.animationState.currentFrame, { transient: true });
                     } else {
@@ -15237,14 +15245,7 @@ class PoseStudioWidget {
                         this.updateRotationSliders();
                     }
 
-                    const activeCharacter = this.getActiveCharacter();
-                    if (activeCharacter) {
-                        this.viewer.setActiveCharacterAppearance({
-                            color: activeCharacter.color,
-                            transform: activeCharacter.transform,
-                        });
-                        if (updateScene) this.updateCharacterScene();
-                    }
+                    if (activeCharacter && updateScene) this.updateCharacterScene();
 
                     if (recenterViewport) {
                         this.applyCameraToViewer(true);
