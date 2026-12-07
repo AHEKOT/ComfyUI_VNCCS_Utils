@@ -308,18 +308,25 @@ def test_inpaint_draw_encodes_source_and_passes_mask_to_euler(monkeypatch, varia
     mask = Image.new("L", (80, 64), 0)
     mask.paste(255, (16, 16, 48, 48))
     calls = {}
+    sampled = []
+    seeds = []
     monkeypatch.setattr(draw_pipeline, "_load_generation_assets", lambda settings: (model, "CLIP", "VAE"))
     monkeypatch.setattr(QwenImage21UniCanvasModule, "apply_loras", lambda self, model, clip, settings: (model, clip))
-    monkeypatch.setattr(qwen_image21, "_qwen21_sampling_model", lambda model: model)
     monkeypatch.setattr(qwen_image21, "viggle_turbo_sigmas", lambda latent: torch.tensor([1, .9, .8, .7, .6, .5, 0]))
     monkeypatch.setattr(draw_pipeline, "_save_temp_image", lambda image, prefix: {"size": image.size})
 
     def native_node(name, **kwargs):
         calls[name] = kwargs
+        if name in ("QwenImage21Cache", "ModelAttentionBackend"):
+            return (kwargs["model"],)
         if name == "TextEncodeQwenImage21":
             return "POS", "NEG"
+        if name == "RandomNoise":
+            seeds.append(kwargs["noise_seed"])
         if name == "SamplerCustomAdvanced":
-            return (dict(kwargs["latent_image"]),)
+            sampled.append(kwargs)
+            latent = kwargs["latent_image"]
+            return ({**latent, "samples": latent["samples"] * len(sampled)},)
         return (name,)
 
     def encode_source(vae, image, mask, grow_mask_by, draw_id):
@@ -330,28 +337,48 @@ def test_inpaint_draw_encodes_source_and_passes_mask_to_euler(monkeypatch, varia
 
     monkeypatch.setattr(qwen_image21, "_call_comfy_node", native_node)
     monkeypatch.setattr(qwen_image21, "_encode_source_latent", encode_source)
-    monkeypatch.setattr(QwenImage21UniCanvasModule, "decode_samples",
-                        lambda self, vae, latent, settings: torch.ones(2, 64, 64, 4))
 
-    settings = {"generation_mode": "qwen_image21", "positive": "a red cup", "batch_size": 2,
+    def decode_samples(self, vae, latent, settings):
+        assert latent["samples"].shape == (1, 64, 4, 4)
+        image = torch.ones(1, 64, 64, 4)
+        image[..., :3] = latent["samples"][0, 0, 0, 0] * 0.4
+        return image
+
+    monkeypatch.setattr(QwenImage21UniCanvasModule, "decode_samples", decode_samples)
+
+    settings = {"generation_mode": "qwen_image21", "positive": "a red cup", "batch_size": 2, "seed": 42,
                 "denoise": 0.9, "qwen21_inpaint_denoise": 0.3, "steps": 6 if viggle else 8,
                 "cfg": 3.0 if variant == "base" else 1.0, "mask_blur": 0, "canvas_coherence_edge_size": 0}
+    if variant == "base":
+        settings.update(qwen21_cache_device="cpu", qwen21_cache_dtype="int8")
+    elif viggle:
+        settings.update(qwen21_cache_device="invalid", qwen21_cache_dtype=[])
     if variant == "official":
         settings["diffusion_model_name"] = "Qwen/qwen_image_2.1_turbo_int8_convrot.safetensors"
     result = draw._run_unicanvas_draw({
         "mode": "inpaint", "image": _encode_png_data_url(original), "mask": _encode_png_data_url(mask),
-        "settings": settings,
+        "settings": settings, "return_tensor": True,
     })
     assert result["task"] == "inpaint" and len(result["images"]) == 2
     assert result["mask"]["size"] == (80, 64)
+    assert [image.shape for image in result["tensors"]] == [(1, 64, 80, 4)] * 2
+    assert [float(image[0, 24, 24, 0]) for image in result["tensors"]] == pytest.approx([0.4, 0.8])
+    assert calls["QwenImage21Cache"] == {
+        "model": model,
+        "device": "cpu" if variant == "base" else "auto",
+        "dtype": "int8" if variant == "base" else "default",
+    }
     (reference,) = calls["TextEncodeQwenImage21"]["images"].values()
     assert reference.shape == (1, 64, 80, 4)
     torch.testing.assert_close(reference[0, 32, 24], torch.tensor([60, 80, 100, 255]) / 255)
     assert calls["TextEncodeQwenImage21"]["prompt"] == "a red cup"
-    sampling = calls["SamplerCustomAdvanced"]
-    assert isinstance(sampling["sampler"], Qwen21InpaintSampler)
-    assert sampling["latent_image"]["samples"].shape == (2, 64, 4, 4)
-    assert sampling["latent_image"]["noise_mask"].shape == (2, 8, 8)
+    assert seeds == [42, 43]
+    assert len(sampled) == 2
+    for sampling in sampled:
+        assert isinstance(sampling["sampler"], Qwen21InpaintSampler)
+        assert sampling["latent_image"]["samples"].shape == (1, 64, 4, 4)
+        assert sampling["latent_image"]["noise_mask"].shape == (1, 8, 8)
+        assert torch.all(sampling["latent_image"]["samples"] == 1)
     if variant == "official":
         assert calls["BasicGuider"]["conditioning"] == "POS"
         torch.testing.assert_close(sampling["sigmas"], torch.tensor([1, .978453, .95418, .926626, .89508, .845148, .704534, .414568, 0]))
@@ -363,6 +390,22 @@ def test_inpaint_draw_encodes_source_and_passes_mask_to_euler(monkeypatch, varia
         assert len(sampling["sigmas"]) == 9
         assert sampling["sigmas"][0].item() == 1.0
         assert sampling["sigmas"][-2].item() == pytest.approx(0.02)
+
+
+def test_qi21_queued_output_is_a_comfy_image_list(monkeypatch):
+    from nodes.unicanvas import node
+
+    tensors = [torch.zeros(1, 8, 8, 4), torch.ones(1, 8, 8, 4)]
+    monkeypatch.setattr(node, "_load_unicanvas_state", lambda state: {
+        "settings": {"generation_mode": "qwen_image21", "queued_draw": {"mode": "txt2img"}},
+    })
+    monkeypatch.setattr(node, "_run_unicanvas_draw", lambda payload: {"tensors": tensors})
+    monkeypatch.setattr(node, "_store_draw_result", lambda *args: None)
+
+    canvas = node.VNCCS_UniCanvas()
+    assert canvas.OUTPUT_IS_LIST == (True,)
+    (images,) = canvas.export_state(config={})
+    assert images is tensors
 
 
 def test_official_turbo_inpaint_uses_loaded_checkpoint_path_and_full_schedule():

@@ -268,7 +268,7 @@ def test_graph_generate_runs_draw_and_returns_tensor(monkeypatch):
             },
         },
     }
-    (image,) = node.export_state(
+    ([image],) = node.export_state(
         json.dumps(state),
         config=config,
         unique_id="9",
@@ -285,7 +285,7 @@ def test_graph_generate_without_config_keeps_legacy_export(monkeypatch):
     monkeypatch.setattr(
         uc, "_render_unicanvas_state_to_image_tensor", lambda state: torch.zeros(1, 4, 4, 3)
     )
-    (image,) = uc.VNCCS_UniCanvas().export_state('{"layers": []}', config=None, unique_id="9")
+    ([image],) = uc.VNCCS_UniCanvas().export_state('{"layers": []}', config=None, unique_id="9")
     assert image.shape == (1, 4, 4, 3)
 
 
@@ -486,7 +486,7 @@ def test_export_state_forwards_queued_draw_composition_keys(monkeypatch):
             "queued_draw": queued_draw,
         },
     }
-    (image,) = uc.VNCCS_UniCanvas().export_state(json.dumps(state), config=config, unique_id="9")
+    ([image],) = uc.VNCCS_UniCanvas().export_state(json.dumps(state), config=config, unique_id="9")
 
     for key in uc._QUEUED_DRAW_COMPOSITION_KEYS:
         assert captured[key] == queued_draw[key], key
@@ -529,7 +529,7 @@ def test_export_state_falls_back_to_canvas_render_without_queued_draw(monkeypatc
     )[0]
     state = {"state_id": "s1", "layers": [], "settings": settings}
     state_json = json.dumps(state)
-    (image,) = uc.VNCCS_UniCanvas().export_state(state_json, config=config, unique_id="9")
+    ([image],) = uc.VNCCS_UniCanvas().export_state(state_json, config=config, unique_id="9")
     assert image.shape == (1, 6, 6, 3)
     assert rendered == [state_json]
 

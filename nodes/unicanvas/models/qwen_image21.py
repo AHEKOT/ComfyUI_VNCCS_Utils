@@ -45,8 +45,15 @@ from .qwen_image21_viggle import apply_viggle_turbo_lora, has_viggle_turbo, vigg
 # QwenImage21UniCanvasModule.remove_background().
 QWEN_IMAGE21_SUBJECT_EXTRACTION_PROMPT = "Remove the background, and output a PNG image"
 
-def _qwen21_sampling_model(model: Any):
-    model = _call_comfy_node("QwenImage21Cache", model=model, device="auto", dtype="default")[0]
+def _qwen21_sampling_model(model: Any, settings: dict[str, Any] | None = None):
+    settings = settings or {}
+    device = settings.get("qwen21_cache_device")
+    dtype = settings.get("qwen21_cache_dtype")
+    model = _call_comfy_node(
+        "QwenImage21Cache", model=model,
+        device=device if device in ("auto", "gpu", "cpu", "off") else "auto",
+        dtype=dtype if dtype in ("default", "int8", "int4") else "default",
+    )[0]
     # Use ComfyUI's SDPA backend for QI2 reference attention after fatal CK-path failures.
     return _call_comfy_node("ModelAttentionBackend", model=model, attention="pytorch attention")[0]
 
@@ -255,6 +262,7 @@ class QwenImage21UniCanvasModule(UniCanvasModelModule):
     aliases: tuple[str, ...] = ("qwen-image-2.1", "qwen_image_21", "qwenimage21", "qi21", "qwen21")
     defaults: dict[str, Any] = field(default_factory=lambda: dict(QWEN_IMAGE21_DEFAULTS))
     is_edit_model: bool = True
+    sequential_images: ClassVar[bool] = True
     decode_tiled: ClassVar[bool] = False
 
     sampling_scratch_keys: ClassVar[tuple[str, ...]] = (
@@ -318,7 +326,7 @@ class QwenImage21UniCanvasModule(UniCanvasModelModule):
         return False
 
     def prepare_model_for_sampling(self, ctx) -> Any:
-        model = _qwen21_sampling_model(ctx.model)
+        model = _qwen21_sampling_model(ctx.model, ctx.settings)
         ctx.settings["_attention_backend"] = "attention_pytorch"
         return model
 

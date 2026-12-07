@@ -69,6 +69,8 @@ def _vnccs_register_pose_sync():
         from server import PromptServer
         from .api.pose_capture_sync import register_routes
         register_routes(PromptServer.instance.app)
+        from .api.pose_prompt_generation import register_routes as register_prompt_generation_routes
+        register_prompt_generation_routes(PromptServer.instance.app)
     except Exception as e:
         print(f"[VNCCS] Failed to register Pose Sync API: {e}")
 
@@ -227,6 +229,7 @@ def _vnccs_register_sam3d_pose_import():
                     pose_adjust=pose_adjust,
                     keep_models_loaded=data.get("keep_models_loaded") is True,
                     model_session_id=model_session_id,
+                    native_projection=data.get("native_projection") is True,
                 )
 
             mesh_data = await asyncio.to_thread(build_overlay)

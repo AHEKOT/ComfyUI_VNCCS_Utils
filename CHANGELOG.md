@@ -1,3 +1,18 @@
+# Version 0.7.11
+
+## Pose Studio
+
+* **Capture Image Size.** Enable this setting to match the capture frame and exported image to the exact pixel dimensions of a connected `pose_image` or an imported image file. It also applies immediately when enabled after image analysis and is off by default. See [#124](https://github.com/AHEKOT/ComfyUI_VNCCS_Utils/issues/124).
+* **Character switching.** Each character keeps its own pose when switching between male and female models in Pose, Move, and Rotate modes. Fixes [#132](https://github.com/AHEKOT/ComfyUI_VNCCS_Utils/issues/132).
+* **SAM 3D Body pose transfer.** The MakeHuman rig uses SAM's native 3D joint positions and orientations to fit the head, neck, torso, and limbs. Changing age reapplies the imported pose to the updated body proportions.
+* **Consistent SAM framing.** Pose Studio preserves each pose's camera projection and character placement across page reloads, tab switches, and batch captures. The exported image uses the same framing as the preview.
+* **Text-to-pose API.** Generate an editable static pose from a text prompt using PoseScript and apply it to the active character in Pose Studio.
+
+## UniCanvas
+
+* **Sequential Qwen Image 2.1 batches.** Sample and decode images one at a time to reduce peak memory use. Progress covers the whole batch, and the ComfyUI `IMAGE` output returns individual images as a list.
+* **Qwen Image 2.1 KV cache controls.** Choose Auto, GPU, CPU, or Off for the cache device and Default, INT8, or INT4 for cache precision.
+
 # Version 0.7.10
 
 ## UniCanvas

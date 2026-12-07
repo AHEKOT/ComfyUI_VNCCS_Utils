@@ -246,6 +246,7 @@ def register_routes(app):
     """Register Pose Library API routes."""
     app.router.add_get("/vnccs/pose_library/list", list_poses)
     app.router.add_get("/vnccs/pose_library/get/{name}", get_pose)
+    app.router.add_get("/api/vnccs/pose_library/get/{name}", get_pose)
     app.router.add_post("/vnccs/pose_library/save", save_pose)
     app.router.add_delete("/vnccs/pose_library/delete/{name}", delete_pose)
     app.router.add_get("/vnccs/pose_library/preview/{name}", get_preview)

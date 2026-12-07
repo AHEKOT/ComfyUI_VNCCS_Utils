@@ -53,6 +53,7 @@ class UniCanvasModelModule:
 
     # The draw path; None selects draw_pipeline.ImageDrawPipeline.
     draw_pipeline_class: ClassVar[type | None] = None
+    sequential_images: ClassVar[bool] = False
     # Settings keys the family stashes during a draw, dropped before the VAE decode.
     sampling_scratch_keys: ClassVar[tuple[str, ...]] = ()
     decode_tile_size: ClassVar[int] = 512

@@ -194,6 +194,63 @@ for (const waitingAt of ["model", "morph"]) {
     }
 }
 
+test("serialization during a body swap keeps both characters' poses", async () => {
+    const { w, viewer, node } = createScene({ skinned: true });
+    const first = w.getActiveCharacter();
+    first.mesh.gender = 0;
+    viewer.setPose({ bones: { head: [25, 0, 0] } }, true);
+    const second = createPoseStudioCharacter({
+        id: "character-2",
+        mesh: { ...first.mesh, gender: 1 },
+        poses: [{ bones: { head: [-35, 0, 0] } }],
+    });
+    w.characters.push(second);
+    w.syncToNode(false, { skipCapture: true, skipCaptureUpload: true });
+    const saved = node.widgets[0].value;
+
+    let finish;
+    w.loadModel = () => new Promise(resolve => { finish = resolve; });
+    const switching = w.selectCharacter(second.id);
+    await settle();
+    assert.equal(w.activeCharacterId, second.id);
+    assert.ok(viewer.bones.head.rotation.x > 0, "the outgoing rig is still in the viewport");
+
+    w.syncToNode(false, { skipCapture: true, skipCaptureUpload: true, notify: false });
+    w.captureActiveCharacterRuntime();
+    const savedWhileLoading = node.widgets[0].value;
+    finish(true);
+    assert.equal(await switching, true);
+
+    assert.equal(savedWhileLoading, saved);
+    assert.ok(viewer.bones.head.rotation.x < 0, "the incoming rig shows its own pose");
+    const serialized = JSON.parse(node.widgets[0].value);
+    assert.equal(serialized.active_character_id, second.id, "the successful switch is saved");
+    assert.ok(serialized.characters[0].poses[0].bones.head[0] > 0);
+    assert.ok(serialized.characters[1].poses[0].bones.head[0] < 0);
+});
+
+test("a failed character body load leaves the outgoing pose active", async () => {
+    const { w, viewer, node } = createScene({ skinned: true });
+    viewer.setPose({ bones: { head: [25, 0, 0] } }, true);
+    const first = w.getActiveCharacter();
+    const second = createPoseStudioCharacter({
+        id: "character-2",
+        mesh: { ...first.mesh, gender: 1 },
+        poses: [{ bones: { head: [-35, 0, 0] } }],
+    });
+    w.characters.push(second);
+    w.syncToNode(false, { skipCapture: true, skipCaptureUpload: true });
+    w.loadModel = async () => { throw new Error("MakeHuman worker unavailable"); };
+    w.showMessage = noop;
+
+    assert.equal(await w.selectCharacter(second.id), false);
+    w.syncToNode(false, { skipCapture: true, skipCaptureUpload: true });
+    const saved = JSON.parse(node.widgets[0].value);
+    assert.equal(saved.active_character_id, first.id);
+    assert.ok(viewer.bones.head.rotation.x > 0);
+    assert.ok(saved.characters[1].poses[0].bones.head[0] < 0);
+});
+
 for (const action of ["workflow", "remove"]) {
     test(`library request cannot change state after ${action}`, async () => {
         const scene = restorableScene();
