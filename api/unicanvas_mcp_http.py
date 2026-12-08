@@ -1,17 +1,14 @@
 """Run the MCP SDK's stateless Streamable HTTP transport in ComfyUI's aiohttp app."""
 
 import asyncio
-from functools import partial
-from ipaddress import ip_address
-
 from aiohttp import web
 
-from .unicanvas_mcp_stdio import build_server, execute
+from .unicanvas_mcp_stdio import build_server
 
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 
 
-async def handle_mcp_http(request, token, body_limit):
+async def handle_mcp_http(request, execute_tool, body_limit):
     if request.content_length is not None and request.content_length > body_limit:
         raise web.HTTPRequestEntityTooLarge(max_size=body_limit, actual_size=request.content_length)
     body = bytearray()
@@ -20,13 +17,8 @@ async def handle_mcp_http(request, token, body_limit):
         if len(body) > body_limit:
             raise web.HTTPRequestEntityTooLarge(max_size=body_limit, actual_size=len(body))
 
-    # Forward only to this listener, never to the client-supplied Host.
     local = request.transport.get_extra_info("sockname")
-    address = ip_address(local[0])
-    address = getattr(address, "ipv4_mapped", None) or address
-    host = f"[{address}]" if address.version == 6 else str(address)
-    base = f"{request.scheme}://{host}:{local[1]}"
-    server = build_server(partial(execute, base=base, token=token, http_client=True))
+    server = build_server(execute_tool)
     manager = StreamableHTTPSessionManager(server, stateless=True, json_response=True, max_request_body_size=body_limit)
     scope = {
         "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},

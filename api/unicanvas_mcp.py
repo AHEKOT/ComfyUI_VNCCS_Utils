@@ -187,12 +187,10 @@ def register_routes(routes):
                     future.set_exception(ConnectionError("Editor disconnected."))
         return socket
 
-    @routes.get(f"{_ROOT}/sessions")
-    async def sessions(request):
-        require_agent(request)
+    async def connected_sessions():
         active = list(browsers.items())
         if not active:
-            return web.json_response({"sessions": []})
+            return {"sessions": []}
         replies = await asyncio.gather(*(call(browser, {"tool": "sessions"}, 3) for _, browser in active),
                                        return_exceptions=True)
         result = []
@@ -200,7 +198,19 @@ def register_routes(routes):
             if isinstance(reply, dict):
                 for item in reply.get("result", {}).get("sessions", []):
                     result.append({**item, "session_id": f"{browser_id}/{item['id']}"})
-        return web.json_response({"sessions": result}, headers={"Cache-Control": "no-store"})
+        return {"sessions": result}
+
+    @routes.get(f"{_ROOT}/sessions")
+    async def sessions(request):
+        require_agent(request)
+        return web.json_response(await connected_sessions(), headers=_NO_STORE)
+
+    async def editor_command(browser_id, session, tool, arguments):
+        browser = browsers.get(browser_id)
+        if not browser:
+            raise web.HTTPGone(text="The editor session disconnected. List sessions again.")
+        reply = await call(browser, {"session": session, "tool": tool, "args": arguments})
+        return {key: reply[key] for key in ("result", "error") if key in reply}
 
     @routes.post(f"{_ROOT}/command")
     async def command(request):
@@ -218,11 +228,7 @@ def register_routes(routes):
         except (AttributeError, KeyError, TypeError, ValueError):
             raise web.HTTPBadRequest(text="Expected a session_id, tool and arguments.")
         require_agent(request)
-        browser = browsers.get(browser_id)
-        if not browser:
-            raise web.HTTPGone(text="The editor session disconnected. List sessions again.")
-        reply = await call(browser, {"session": session, "tool": tool, "args": arguments})
-        return web.json_response({key: reply[key] for key in ("result", "error") if key in reply})
+        return web.json_response(await editor_command(browser_id, session, tool, arguments))
 
     @routes.route("*", _ROOT)
     async def streamable_mcp(request):
@@ -232,6 +238,26 @@ def register_routes(routes):
             raise web.HTTPForbidden(text="Origin does not match ComfyUI.")
         try:
             from .unicanvas_mcp_http import handle_mcp_http
+            from .unicanvas_mcp_stdio import editor_arguments
         except ImportError as exc:
             raise web.HTTPServiceUnavailable(text="Install the UniCanvas MCP dependency in ComfyUI's Python.") from exc
-        return await handle_mcp_http(request, current_token(), _MAX_BYTES)
+
+        async def execute_tool(name, arguments):
+            require_agent(request)
+            if name == "sessions":
+                return await connected_sessions()
+            if name == "models":
+                from ..nodes.unicanvas.routes import run_mcp_model_action
+                return run_mcp_model_action(arguments)
+            try:
+                browser_id, session = arguments.pop("session_id").split("/", 1)
+                prepared = await asyncio.to_thread(editor_arguments, name, arguments)
+                require_agent(request)
+                reply = await editor_command(browser_id, session, name, prepared)
+            except web.HTTPException as exc:
+                raise ValueError(exc.text) from exc
+            if "error" in reply:
+                raise ValueError(reply["error"])
+            return reply["result"]
+
+        return await handle_mcp_http(request, execute_tool, _MAX_BYTES)

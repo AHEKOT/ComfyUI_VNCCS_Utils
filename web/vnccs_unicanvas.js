@@ -12,8 +12,8 @@ import { installCustomSelects } from "./shared/custom_select.mjs?v=20261104-scal
 import { installUniCanvasInputTools } from "./unicanvas/input_tools.mjs?v=1796576669385";
 import { canvasRequest, installCanvasDocuments } from "./unicanvas/documents.mjs?v=1796576669385";
 import { installUniCanvasLayerTools, compositeBlendModeToPsd } from "./unicanvas/layer_tools.mjs?v=1796576669385";
-import { attachUniCanvasMcp } from "./unicanvas/mcp_editor.mjs";
-import { uniCanvasMcpSetting } from "./unicanvas/mcp_settings.mjs";
+import { attachUniCanvasMcp } from "./unicanvas/mcp_editor.mjs?v=1796576669385";
+import { uniCanvasMcpSetting } from "./unicanvas/mcp_settings.mjs?v=1796576669385";
 import { MODEL_MEMORY_ASSET_FIELDS, sharedModelMemory } from "./unicanvas/model_memory.mjs?v=1796576669385";
 import { installInferenceScaleEdit, inferenceScaleMegapixels, inferenceScaleFromMegapixels, INFERENCE_SCALE_MP_MIN, INFERENCE_SCALE_MP_MAX, INFERENCE_SCALE_MP_STEP } from "./unicanvas/scale_edit.mjs?v=1796576669385";
 import { buildRemoveBgSettings } from "./unicanvas/remove_bg.mjs?v=1796576669385";
@@ -9857,8 +9857,8 @@ class UniCanvasWidget {
       console.warn("[VNCCS UniCanvas] Final state flush failed during disposal", err);
     }
     this._disposed = true;
-    this._detachMcp?.();
     disposeModelDependencies(this);
+    this._detachMcp?.();
     this._removeScaleEdit?.();
     this.closeEditReferenceImages();
     teardownUniCanvasWidgetModes(this);

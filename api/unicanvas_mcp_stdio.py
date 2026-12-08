@@ -5,11 +5,8 @@ import asyncio
 import base64
 import json
 import sys
-from ipaddress import ip_address
 from pathlib import Path
-from urllib.error import HTTPError
-from urllib.parse import urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.parse import urlsplit
 
 # Windows embedded Python suppresses .pth processing. The SDK's Windows imports
 # need the paths and DLL loading setup from pywin32 even when running in stdio mode.
@@ -20,13 +17,16 @@ if sys.platform == "win32" and sys.flags.no_site:
     pywin32_pth = Path(distribution("pywin32").locate_file("pywin32.pth"))
     addpackage(str(pywin32_pth.parent), pywin32_pth.name, None)
 
+from httpx import AsyncClient
 from jsonschema import Draft202012Validator
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp.types import CallToolResult, ImageContent, TextContent, Tool
 
 
-ROOT = "/vnccs/unicanvas"
+ENDPOINT = "/vnccs/unicanvas/mcp"
 MAX_FILE = 12 * 1024 * 1024
 MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
         ".psd": "image/vnd.adobe.photoshop"}
@@ -126,31 +126,12 @@ declare("edit_references", "Manage ordered references for the active Edit model.
         images=schema("array", items=IMAGE, maxItems=4), index=INDEX, to_index=INDEX, use_layers_as_reference=BOOLEAN)
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, request, fp, code, msg, headers, newurl):
-        return None
-
-
-def http(base, token, path, payload=None, *, internal=False):
-    base = base.rstrip("/")
-    url = urlsplit(base)
-    if internal:
-        ip_address(url.hostname)
-    if (url.scheme not in (("http", "https") if internal else ("http",))
-            or (not internal and url.hostname not in ("localhost", "127.0.0.1", "::1"))
+def loopback_endpoint(base):
+    url = urlsplit(base.rstrip("/"))
+    if (url.scheme != "http" or url.hostname not in ("localhost", "127.0.0.1", "::1")
             or url.path or url.query or url.fragment or url.username or url.password):
         raise ValueError("The ComfyUI address must be a loopback HTTP origin.")
-    body = None if payload is None else json.dumps(payload, allow_nan=False).encode()
-    request = Request(base + ROOT + path, body, {"Authorization": f"Bearer {token}",
-                                                  "Content-Type": "application/json"})
-    try:
-        with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=95) as response:
-            return json.load(response)
-    except HTTPError as error:
-        message = error.read(4096).decode(errors="replace")
-        if error.code == 404 and path.startswith("/mcp/"):
-            message = "Check the ComfyUI address and whether this version includes the UniCanvas MCP bridge."
-        raise ValueError(f"ComfyUI HTTP {error.code}: {message}") from error
+    return url.geturl() + ENDPOINT
 
 
 def local_image(path, *, allow_psd=False):
@@ -181,31 +162,6 @@ def resolve_image(image, *, allow_psd=False):
     raise ValueError("Supply an image path or a name with its data URL.")
 
 
-def models(args, request):
-    request("/mcp/sessions")  # Authenticate the opted-in bridge before using model routes.
-    action = args["action"]
-    if action == "qwen_turbo_status":
-        return request("/qwen21_turbo")
-    if action == "install_qwen_turbo":
-        return request("/qwen21_turbo", {})
-    for key in ("assets", "presets", "status"):
-        if action == key:
-            return request({"assets": "/assets", "presets": "/presets", "status": "/presets/status"}[key])
-    dependency_keys = ("generation_mode", "preset_id", "model_loader", "model_name", "clip_name", "vae_name")
-    selection = {key: args[key] for key in dependency_keys if key in args}
-    if action == "dependencies":
-        if "generation_mode" not in selection:
-            raise ValueError("generation_mode is required for a dependency check.")
-        return request("/dependencies?" + urlencode(selection))
-    if action == "install_dependencies":
-        if "generation_mode" not in selection:
-            raise ValueError("generation_mode is required for dependency installation.")
-        return request("/dependencies/download", {**selection, "download_keys": args.get("download_keys", [])})
-    if "preset_id" not in selection:
-        raise ValueError("preset_id is required for preset installation.")
-    return request("/presets/download", {"preset_id": selection["preset_id"], "kind": args.get("kind", "assets")})
-
-
 def read_token(settings_path):
     try:
         with settings_path.open(encoding="utf-8") as file:
@@ -222,15 +178,7 @@ def read_token(settings_path):
     return token
 
 
-def execute(name, args, base, token, *, http_client=False):
-    def request(path, payload=None):
-        return http(base, token, path, payload, internal=http_client)
-
-    if name == "sessions":
-        return request("/mcp/sessions")
-    if name == "models":
-        return models(args, request)
-    session = args.pop("session_id")
+def editor_arguments(name, args):
     if name == "import":
         source = {key: args.pop(key) for key in ("path", "name", "data_url") if key in args}
         args["image"] = resolve_image(source, allow_psd=True)
@@ -238,10 +186,7 @@ def execute(name, args, base, token, *, http_client=False):
         args["images"] = [resolve_image(image) for image in args["images"]]
     elif name == "pose" and "reference" in args:
         args["reference"] = resolve_image(args["reference"])
-    value = request("/mcp/command", {"session_id": session, "tool": name, "arguments": args})
-    if "error" in value:
-        raise ValueError(value["error"])
-    return value["result"]
+    return args
 
 
 async def call_tool(name, arguments, execute_tool):
@@ -252,7 +197,9 @@ async def call_tool(name, arguments, execute_tool):
         error = next(Draft202012Validator(tool.inputSchema).iter_errors(arguments), None)
         if error:
             raise ValueError(f"Invalid {'.'.join(map(str, error.path)) or 'arguments'}: {error.message[:500]}")
-        result = await asyncio.to_thread(execute_tool, name.removeprefix("unicanvas_"), dict(arguments))
+        result = await execute_tool(name.removeprefix("unicanvas_"), dict(arguments))
+        if isinstance(result, CallToolResult):
+            return result
         image = result.pop("image", None)
         content = [TextContent(type="text", text=json.dumps(result, ensure_ascii=False))]
         if image:
@@ -282,7 +229,18 @@ def build_server(execute_tool):
 
 
 async def main(base, settings_path):
-    server = build_server(lambda name, args: execute(name, args, base, read_token(settings_path)))
+    endpoint = loopback_endpoint(base)
+
+    async def forward_tool(name, arguments):
+        headers = {"Authorization": f"Bearer {read_token(settings_path)}"}
+        # Supply the SDK with an isolated client so the local token never goes through an environment proxy.
+        async with AsyncClient(headers=headers, trust_env=False, max_redirects=0, timeout=95) as client:
+            async with streamable_http_client(endpoint, http_client=client, terminate_on_close=False) as streams:
+                async with ClientSession(*streams[:2]) as session:
+                    await session.initialize()
+                    return await session.call_tool(f"unicanvas_{name}", arguments)
+
+    server = build_server(forward_tool)
 
     async with stdio_server() as (read, write):
         await server.run(read, write, server.create_initialization_options())

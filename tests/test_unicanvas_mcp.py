@@ -1,10 +1,7 @@
 """UniCanvas MCP setup is local, explicit and persistent."""
 
-import importlib
 import json
 import os
-import sys
-import types
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,13 +9,10 @@ from unittest.mock import AsyncMock, patch
 
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from tests.helpers.backend_package import service_package
 
 
-PACKAGE = "_unicanvas_mcp_test"
-package = types.ModuleType(PACKAGE)
-package.__path__ = [str(Path(__file__).resolve().parents[1])]
-sys.modules[PACKAGE] = package
-bridge = importlib.import_module(f"{PACKAGE}.api.unicanvas_mcp")
+bridge = service_package("_unicanvas_mcp_test")("api.unicanvas_mcp")
 ORIGIN = "http://127.0.0.1:8188"
 
 

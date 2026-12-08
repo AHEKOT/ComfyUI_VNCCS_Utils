@@ -18,7 +18,7 @@ test("inference scale updates both panels and the HUD immediately without render
     const source = readFileSync(new URL("../web/vnccs_unicanvas.js", import.meta.url), "utf8");
     const methods = source.slice(source.indexOf("  getOptimalDimension() {"), source.indexOf("  getDenoiseControlSetting() {"));
     const hudMethod = source.slice(source.indexOf("  updateHud() {"), source.indexOf("  getStageViewportSize() {"));
-    const captureMethod = source.slice(source.indexOf("  captureGenerationSettings() {"), source.indexOf("  async draw() {"));
+    const captureMethod = source.slice(source.indexOf("  captureGenerationSettings() {"), source.indexOf("  async draw("));
     const widget = runInNewContext(`(class { ${methods}${hudMethod}${captureMethod} }).prototype`, { inferenceScaleMegapixels, inferenceScaleFromMegapixels, INFERENCE_SCALE_MP_MIN, INFERENCE_SCALE_MP_MAX, INFERENCE_SCALE_MP_STEP });
     const slider = { value: "1" }, customSlider = { value: "1" };
     const labels = [{ textContent: "" }, { textContent: "" }];
