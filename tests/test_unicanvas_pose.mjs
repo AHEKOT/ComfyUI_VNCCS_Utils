@@ -5,6 +5,7 @@ import vm from "node:vm";
 import * as THREE from "../web/vendor/three/three.module.js";
 import { POSE_HELP_CSS, buildPoseHelp } from "../web/unicanvas/pose_help.mjs";
 import * as state from "../web/unicanvas/pose_state.mjs";
+import { retargetPromptPose } from "../web/pose_studio/prompt_pose.mjs";
 import { createScene } from "./helpers/pose_studio_scene.mjs";
 
 const noop = () => {};
@@ -1107,4 +1108,50 @@ test("UniCanvas defers its state upload while a pose gesture is in progress", as
     host.poseEditor.isGestureActive = () => false;
     await host.uploadStateSnapshot();
     assert.equal(built, 1);
+});
+
+test("MCP applies a prompt to the live mannequin and ignores a late result during generation", async () => {
+    const { w: studio, viewer, context } = createScene({ skinned: true });
+    const { host, layer, editor } = harness();
+    Object.assign(editor, { layer, studio, visible: true });
+    Object.assign(host, { poseEditor: editor, poseEditSession: { layerId: layer.id }, _mcpRevision: 0 });
+    host.container.querySelector = () => null;
+    studio.host = { embedded: true, onStateChange: data => { layer.pose.studio = data; } };
+    Object.assign(context, { AbortSignal, retargetPromptPose });
+    const mcpSource = fs.readFileSync(new URL("../web/unicanvas/mcp_editor.mjs", import.meta.url), "utf8");
+    const execute = vm.runInNewContext(mcpSource.replace(/^import\b[^;]*;\s*/gm, "")
+        .replace(/^export /gm, "") + "\nexecuteUniCanvasMcp", context);
+
+    const prompt = "The person raises their right arm.";
+    const args = { action: "prompt", layer_id: layer.id, prompt };
+    const neutral = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    const rotations = Array.from({ length: 52 }, () => neutral);
+    rotations[17] = [[0, -1, 0], [1, 0, 0], [0, 0, 1]];
+    const response = { ok: true, json: async () => ({ rotations }) };
+    context.fetch = async (path, options) => {
+        assert.equal(path, "/vnccs/pose_studio/prompt_pose");
+        assert.equal(JSON.parse(options.body).prompt, prompt);
+        return response;
+    };
+    const before = JSON.stringify(viewer.getPose().bones);
+    const result = await execute(host, "pose", { ...args, revision: 0 });
+    assert.equal(result.layer_id, layer.id);
+    assert.equal(result.revision, 1);
+    assert.notEqual(JSON.stringify(viewer.getPose().bones), before);
+    const applied = JSON.stringify(viewer.getPose().bones);
+    const edited = JSON.stringify(layer.pose.studio);
+    assert.notEqual(edited, "{}");
+
+    let finishRequest;
+    const requested = new Promise(resolve => {
+        context.fetch = () => new Promise(reply => { finishRequest = reply; resolve(); });
+    });
+    const pending = execute(host, "pose", { ...args, revision: 1 });
+    await requested;
+    host.editingBlocked = true;
+    finishRequest({ ok: true, json: async () => ({ rotations: rotations.map(() => neutral) }) });
+    await assert.rejects(pending, /Editor is busy/);
+    assert.equal(JSON.stringify(viewer.getPose().bones), applied);
+    assert.equal(JSON.stringify(layer.pose.studio), edited);
+    assert.equal(host._mcpRevision, 1);
 });

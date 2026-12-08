@@ -607,6 +607,19 @@ async function pose(w, a) {
       joints: bones.map(bone => ({ name: bone.name, rotation: [bone.rotation.x, bone.rotation.y, bone.rotation.z].map(v => v * 180 / Math.PI) })) };
   }
   if (!studio || !editor.visible) throw new Error("Open the pose editor first.");
+  if (a.action === "prompt") {
+    if (typeof a.prompt !== "string" || !a.prompt.trim()) throw new Error("Provide a pose prompt.");
+    const revision = w._mcpRevision;
+    const session = w.poseEditSession;
+    // Abort before the MCP bridge's 90-second response timeout, so a failed call cannot apply a late pose.
+    const signal = AbortSignal.timeout(85_000);
+    await editor.ready;
+    await studio.generatePoseFromPrompt(a.prompt.trim(), { signal, assertTarget: () => {
+      assertEditable(w, revision, "pose");
+      if (w.poseEditSession !== session || w.poseEditor !== editor || editor.layer !== layer
+        || editor.studio !== studio || !editor.visible) throw new Error("Pose session changed.");
+    } });
+  }
   if (a.action === "save" || a.action === "cancel") {
     w.finishPoseEdit(a.action === "save");
   }

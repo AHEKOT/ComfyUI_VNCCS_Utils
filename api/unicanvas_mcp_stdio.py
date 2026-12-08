@@ -106,10 +106,10 @@ declare("export", "Save a layer or composite PNG in ComfyUI output, or export PS
 declare("enhance_layer", "Remove a layer background, match its colors to the layers below, or auto-name it with UniCanvas.",
         ("action", "layer_id"), action=choice("remove_bg", "color_match", "auto_name"), layer_id=STRING,
         prompt=STRING, method=STRING, strength=schema("number", minimum=0, maximum=10))
-declare("pose", "Open the live pose editor, inspect its rig, set a joint rotation in degrees, set a character reference, or manage pose history and edits.",
-        ("action",), action=choice("open", "inspect", "joint", "character", "undo", "redo", "save", "cancel"),
+declare("pose", "Open the live pose editor, generate a pose from a text prompt with PoseScript, inspect the rig, set a joint rotation or character reference, or manage pose history and edits.",
+        ("action",), action=choice("open", "inspect", "prompt", "joint", "character", "undo", "redo", "save", "cancel"),
         layer_id=STRING, joint=STRING, rotation=schema("array", items=NUMBER, minItems=3, maxItems=3),
-        reference=IMAGE)
+        reference=IMAGE, prompt=schema("string", minLength=1, maxLength=2000))
 declare("generation", "Start the native Generate operation, report progress, stop it, or select/accept/discard a staged result. Accept clears the other candidates. Set use_uploaded_references on start to use Edit uploads in place of linked VNCSS Config reference inputs for this run.",
         ("action",), action=choice("start", "status", "stop", "select", "accept", "discard", "visibility"),
         staging_id=STRING, job_id=STRING, use_uploaded_references=BOOLEAN)
