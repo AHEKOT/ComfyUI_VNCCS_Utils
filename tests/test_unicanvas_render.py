@@ -31,6 +31,23 @@ def _data_url(image):
 
 
 class UniCanvasRenderTests(unittest.TestCase):
+    def test_explicit_edit_reference_override_preserves_linked_models(self):
+        image = _data_url(Image.new("RGBA", (2, 2), (20, 40, 60, 255)))
+        linked_ref = object()
+        linked = {"model": object(), "clip": object(), "vae": object(),
+                  "references": {"reference_image_1": linked_ref}}
+        payload = {"settings": {"generation_mode": "qwen_image21", "model_loader": "diffusion_model"},
+                   "edit_reference_override": {"images": [image], "use_layers": False}}
+        with mock.patch.object(UNICANVAS.models.qwen_image21, "_pil_rgba_to_image_tensor", side_effect=np.asarray):
+            settings = UNICANVAS.draw_request._request_settings(payload, linked)
+        external = settings["_external"]
+        self.assertIs(external["model"], linked["model"])
+        self.assertIs(external["clip"], linked["clip"])
+        self.assertIs(external["vae"], linked["vae"])
+        self.assertIs(linked["references"]["reference_image_1"], linked_ref)
+        self.assertEqual(tuple(external["references"]["reference_image_1"][0, 0]), (20, 40, 60, 255))
+        self.assertIs(settings["edit_use_layers_as_reference"], False)
+
     def test_qi2_uploaded_reference_preserves_alpha_after_preset_resolution(self):
         image = Image.new("RGBA", (2, 2), (100, 200, 50, 64))
         with mock.patch.object(UNICANVAS.models.qwen_image21, "_pil_rgba_to_image_tensor", side_effect=lambda value: np.asarray(value)):

@@ -198,11 +198,12 @@ function createPsdLayer(uc, entry) {
   return layer;
 }
 
-async function importPSDFile(uc, file) {
+export async function importPSDFile(uc, file, { expectedRevision } = {}) {
   if (!file) return;
   const revision = uc._importRevision = (uc._importRevision || 0) + 1;
   const documentRevision = uc._documentRevision;
-  const current = () => !uc._disposed && !uc.editingBlocked && revision === uc._importRevision && documentRevision === uc._documentRevision;
+  const current = () => !uc._disposed && !uc.editingBlocked && revision === uc._importRevision && documentRevision === uc._documentRevision
+    && (expectedRevision === undefined || expectedRevision === uc._mcpRevision);
   try {
     uc.setStatus("[VNCCS UniCanvas] Reading PSD...");
     const { readPsd } = await uc.loadAgPsd();
@@ -407,7 +408,7 @@ function openRemoveBgPromptPopover(uc, layer, point) {
   text.focus();
 }
 
-async function removeLayerBackground(uc, layer, extraPrompt = "") {
+export async function removeLayerBackground(uc, layer, extraPrompt = "") {
   const { method, editModel } = resolveRemoveBgSelection(uc.settings);
   if (method === "sam3") {
     if (layer.locked) {
@@ -592,6 +593,27 @@ function commitColorMatchPreview(uc, preview) {
   preview.commits += 1;
   uc.syncLightStateToWidget();
   uc.scheduleFullSync();
+}
+
+export async function applyLayerColorMatch(uc, layer, method, strength) {
+  if (!COLOR_MATCH_METHODS.includes(method)) throw new Error("Unknown color match method.");
+  const crop = layerEditCrop(uc, layer);
+  const reference = crop && buildColorMatchReference(uc, layer, crop);
+  if (!reference) throw new Error("Color match needs pixels on this layer and another visible layer.");
+  const targetBase = uc.cloneCanvasCrop(layer.canvas, crop);
+  const editState = uc.captureLayerEditState(layer);
+  const image = await uc.loadImage(await requestColorMatch(targetBase, reference, method));
+  if (!uc.isLayerEditStateCurrent(editState)) throw new Error("The layer changed while matching colors.");
+  const matched = uc.cloneCanvas(image);
+  const ctx = uc.getReadbackContext(matched);
+  const pixels = ctx.getImageData(0, 0, matched.width, matched.height);
+  for (let i = 3; i < pixels.data.length; i += 4) pixels.data[i] = 255;
+  ctx.putImageData(pixels, 0, 0);
+  const preview = { layer, crop, targetBase, editState, method, strength, matched: new Map([[method, matched]]),
+    gestureBefore: uc.createLayerPixelSnapshot(layer), commits: 0 };
+  composeColorMatch(uc, preview);
+  commitColorMatchPreview(uc, preview);
+  if (!preview.commits) throw new Error("Color match could not update the requested layer.");
 }
 
 function finishColorMatchGesture(uc, preview) {

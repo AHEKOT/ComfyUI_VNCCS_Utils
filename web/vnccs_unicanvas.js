@@ -12,6 +12,8 @@ import { installCustomSelects } from "./shared/custom_select.mjs?v=20261104-scal
 import { installUniCanvasInputTools } from "./unicanvas/input_tools.mjs?v=1796576669385";
 import { canvasRequest, installCanvasDocuments } from "./unicanvas/documents.mjs?v=1796576669385";
 import { installUniCanvasLayerTools, compositeBlendModeToPsd } from "./unicanvas/layer_tools.mjs?v=1796576669385";
+import { attachUniCanvasMcp } from "./unicanvas/mcp_editor.mjs";
+import { uniCanvasMcpSetting } from "./unicanvas/mcp_settings.mjs";
 import { MODEL_MEMORY_ASSET_FIELDS, sharedModelMemory } from "./unicanvas/model_memory.mjs?v=1796576669385";
 import { installInferenceScaleEdit, inferenceScaleMegapixels, inferenceScaleFromMegapixels, INFERENCE_SCALE_MP_MIN, INFERENCE_SCALE_MP_MAX, INFERENCE_SCALE_MP_STEP } from "./unicanvas/scale_edit.mjs?v=1796576669385";
 import { buildRemoveBgSettings } from "./unicanvas/remove_bg.mjs?v=1796576669385";
@@ -129,7 +131,7 @@ const VNCCS_UNICANVAS_VERSION = "1796576669385";
   }, true);
 })();
 import { PROMPT_GUIDE_CSS, indexModelDescriptors, promptGuideText, referenceConventionHint, referenceSlotName, renderPromptGuide, resolvePromptGuide } from "./unicanvas/prompt_guide.mjs?v=1796576669385";
-import { PROMPT_ENHANCE_CSS, bindEnhanceSettingsReader, buildPromptEnhanceSettings, installPromptEnhance, promptEnhancePayload, promptEnhanceSettingDefs, stripEnhanceSettings, syncPromptEnhance } from "./unicanvas/prompt_enhance.mjs?v=1796576669385";
+import { PROMPT_ENHANCE_CSS, bindEnhanceSettingsReader, buildPromptEnhanceSettings, installPromptEnhance, promptEnhancePayload, promptEnhanceSettingDefs, runEnhance, stripEnhanceSettings, syncPromptEnhance } from "./unicanvas/prompt_enhance.mjs?v=1796576669385";
 
 const VNCCS_DONATE_BANNER_URL = new URL("./shared/assets/VNCCS_Donate_Button.png", import.meta.url).href;
 
@@ -945,6 +947,13 @@ function makeDefaultUniCanvasSettings() {
 }
 
 const MODEL_SELECTION_SETTINGS = new Set(["ckpt_name", "diffusion_model_name", "gguf_model_name", "clip_name", "vae_name"]);
+const MCP_MODEL_SELECTION = new Set([...MODEL_SELECTION_SETTINGS, "generation_mode", "model_loader",
+  "model_selection_mode", "gguf_arch", "clip_type"]);
+const MCP_MODEL_SETTINGS = new Set([...MCP_MODEL_SELECTION, "turbo_enabled", "dmd_lora_name", "dmd_lora_strength", "lora_stack"]);
+const MCP_GENERATION_LIMITS = {
+  batch_size: [1, 99], steps: [1, 1000], minimax_h3_steps: [1, 60], seed: [0, 4294967295],
+  cfg: [0, 100], denoise: [0, 1], inference_scale: [0.01, 16], grow_mask_by: [0, 512],
+};
 const TOOL_ICONS = {
   pose: POSE_ICON,
   move: `<svg viewBox="0 0 256 256" aria-hidden="true"><path class="fill" d="M224.15,179.17l-46.83-46.82,37.93-13.51.76-.3a20,20,0,0,0-1.76-37.27L54.16,29A20,20,0,0,0,29,54.16L81.27,214.24A20,20,0,0,0,118.54,216c.11-.25.21-.5.3-.76l13.51-37.92,46.83,46.82a20,20,0,0,0,28.28,0l16.69-16.68A20,20,0,0,0,224.15,179.17Zm-30.83,25.17-48.48-48.48A20,20,0,0,0,130.7,150a20.66,20.66,0,0,0-3.74.35A20,20,0,0,0,112.35,162c-.11.25-.21.5-.3.76L100.4,195.5,54.29,54.29l141.21,46.1-32.71,11.66c-.26.09-.51.19-.76.3a20,20,0,0,0-6.17,32.48h0l48.49,48.48Z"/></svg>`,
@@ -1138,6 +1147,7 @@ class UniCanvasWidget {
     installCanvasDocuments(this);
     this.resize();
     this.render();
+    this._detachMcp = attachUniCanvasMcp(this);
   }
 
   _buildDOM() {
@@ -1608,7 +1618,7 @@ class UniCanvasWidget {
     }
   }
 
-  async deletePanoramaLayer(id) {
+  async deletePanoramaLayer(id, { confirmed: decision } = {}) {
     const panorama = this.panorama;
     if (!panorama || panorama.settings.baseLayerId !== id || this._panoramaDeletePending) return false;
     if (this.editingBlocked || this._isRestoring || this.transformDraft || this.isPointerDown) {
@@ -1617,7 +1627,7 @@ class UniCanvasWidget {
     }
     this._panoramaDeletePending = true;
     try {
-      const confirmed = await this.confirmInWidget(
+      const confirmed = decision ?? await this.confirmInWidget(
         "Delete panorama?",
         "Deleting this panorama will exit panorama mode and permanently discard the entire panorama workspace: all layers, staged results, and undo/redo history. This cannot be undone.",
         "Delete panorama"
@@ -3344,7 +3354,7 @@ class UniCanvasWidget {
     this.syncInferenceControls();
   }
 
-  selectPreset(presetId) {
+  selectPreset(presetId, { showDependencies = true } = {}) {
     const preset = this.getPresetById(presetId);
     if (!preset) return;
     const currentPreset = this.getActivePreset();
@@ -3354,7 +3364,7 @@ class UniCanvasWidget {
     // No auto-download: the header card shows the description and a Download button when missing.
     this.syncPromptControls();
     this.syncSettingsToWidget();
-    void checkModelDependencies(this, preset);
+    if (showDependencies) void checkModelDependencies(this, preset);
   }
 
   isPresetTurboEnabled(preset) {
@@ -4180,12 +4190,7 @@ class UniCanvasWidget {
       this.lassoPoints = [point];
     } else if (this.pointerMode === "move" && !e.altKey && this.activeLayer && !this.activeLayer.locked) {
       this.pointerMode = "layer-move";
-      this.dragStart.layerId = this.activeLayer.id;
-      this.dragStart.layerBefore = this.createLayerPixelSnapshot(this.activeLayer);
-      this.dragStart.layerBounds = this.dragStart.layerBefore?.crop || null;
-      this.dragStart.layerCanvas = this.dragStart.layerBounds ? this.cloneCanvasCrop(this.activeLayer.canvas, this.dragStart.layerBounds) : null;
-      this.dragStart.hiresRect = this.activeLayer.hiresRect ? { ...this.activeLayer.hiresRect } : null;
-      this.dragStart.layerOrigin = { ...this.origin };
+      Object.assign(this.dragStart, this.captureLayerMove(this.activeLayer));
     } else if (this.pointerMode === "resize") {
       if (!this.startTransformGesture(point, e)) this.pointerMode = "idle";
     } else if (this.pointerMode === "sam") {
@@ -5493,12 +5498,22 @@ class UniCanvasWidget {
     };
   }
 
-  commitActiveLayerMove(dx, dy, allowExpand = true) {
+  captureLayerMove(layer) {
+    const layerBefore = this.createLayerPixelSnapshot(layer);
+    const layerBounds = layerBefore?.crop || null;
+    return {
+      layerId: layer.id, layerBefore, layerBounds,
+      layerCanvas: layerBounds ? this.cloneCanvasCrop(layer.canvas, layerBounds) : null,
+      hiresRect: layer.hiresRect ? { ...layer.hiresRect } : null, layerOrigin: { ...this.origin },
+    };
+  }
+
+  commitActiveLayerMove(dx, dy, allowExpand = true, start = this.dragStart) {
     const layer = this.activeLayer;
-    const nativeOnly = layer?.hiresCanvas && this.dragStart?.hiresRect && !this.dragStart.layerCanvas;
-    if (!layer || (!this.dragStart?.layerCanvas && !nativeOnly)) return;
-    const sourceOrigin = this.dragStart.layerOrigin || this.origin;
-    const crop = this.dragStart.layerBounds;
+    const nativeOnly = layer?.hiresCanvas && start?.hiresRect && !start.layerCanvas;
+    if (!layer || (!start?.layerCanvas && !nativeOnly)) return;
+    const sourceOrigin = start.layerOrigin || this.origin;
+    const crop = start.layerBounds;
     if (this.canSnapMovedLayer(layer, crop)) {
       ({ dx, dy } = this.snapMovedLayerDelta(dx, dy, crop, sourceOrigin));
     }
@@ -5510,18 +5525,18 @@ class UniCanvasWidget {
     ctx.clearRect(0, 0, layer.canvas.width, layer.canvas.height);
     const cropX = crop?.x || 0;
     const cropY = crop?.y || 0;
-    if (this.dragStart.layerCanvas) {
+    if (start.layerCanvas) {
       ctx.drawImage(
-        this.dragStart.layerCanvas,
+        start.layerCanvas,
         Math.round(sourceOrigin.x + cropX - this.origin.x + dx),
         Math.round(sourceOrigin.y + cropY - this.origin.y + dy)
       );
     }
-    if (layer.hiresRect && this.dragStart.hiresRect) {
+    if (layer.hiresRect && start.hiresRect) {
       layer.hiresRect = {
-        ...this.dragStart.hiresRect,
-        x: this.dragStart.hiresRect.x + dx,
-        y: this.dragStart.hiresRect.y + dy,
+        ...start.hiresRect,
+        x: start.hiresRect.x + dx,
+        y: start.hiresRect.y + dy,
       };
     }
     if (nativeOnly) {
@@ -5536,6 +5551,7 @@ class UniCanvasWidget {
       width: Math.round(crop.width),
       height: Math.round(crop.height),
     }, layer.canvas) : null;
+    return true;
   }
 
   alignCoordForTool(point, width) {
@@ -6166,12 +6182,14 @@ class UniCanvasWidget {
   addStagingItem(item) {
     this.stagingItems.push(item);
     this.activeStagingIndex = this.stagingItems.length - 1;
+    if (this._mcpRevision !== undefined) this._mcpRevision++;
   }
 
   selectRelativeStaging(direction) {
     if (this.stagingItems.length < 2) return;
     const count = this.stagingItems.length;
     this.activeStagingIndex = (this.activeStagingIndex + direction + count) % count;
+    if (this._mcpRevision !== undefined) this._mcpRevision++;
     this.render();
   }
 
@@ -6180,6 +6198,7 @@ class UniCanvasWidget {
     const index = Math.max(0, Math.min(this.activeStagingIndex, this.stagingItems.length - 1));
     const [removed] = this.stagingItems.splice(index, 1);
     this.activeStagingIndex = this.stagingItems.length ? Math.min(index, this.stagingItems.length - 1) : -1;
+    if (this._mcpRevision !== undefined) this._mcpRevision++;
     return removed || null;
   }
 
@@ -6313,8 +6332,7 @@ class UniCanvasWidget {
     };
   }
 
-  getStagingImageRect() {
-    const staging = this.activeStaging;
+  getStagingImageRect(staging = this.activeStaging) {
     const rect = staging?.bbox || this.bbox;
     const img = staging?.img;
     if (staging?.displaySize) {
@@ -6810,6 +6828,7 @@ class UniCanvasWidget {
       return;
     }
     this.poseEditor?.commit();
+    if (this.activeLayerId !== layerId && this._mcpRevision !== undefined) this._mcpRevision++;
     this.activeLayerId = layerId;
     if (this.tool === "sam" && this.sam.error) {
       this.sam.status = "";
@@ -6960,10 +6979,10 @@ class UniCanvasWidget {
     if (opacityValue) opacityValue.textContent = `${Math.round(layer.opacity * 100)}%`;
   }
 
-  deleteLayer(id) {
+  deleteLayer(id, options) {
     if (this.editingBlocked || this._disposed) return;
     if (this.panorama?.settings.baseLayerId === id) {
-      return this.deletePanoramaLayer(id);
+      return this.deletePanoramaLayer(id, options);
     }
     const layer = this.layers.find(layer => layer.id === id);
     if (!layer || (this.layers.length <= 1 && layer.type !== "mask")) return;
@@ -7147,7 +7166,7 @@ class UniCanvasWidget {
     this.setStatus("Layers flattened to Master Layer");
   }
 
-  async importFile(file) {
+  async importFile(file, { panorama, expectedRevision } = {}) {
     if (this.editingBlocked || this._isRestoring || this._disposed) return;
     if (!file) return;
     const importRevision = this._importRevision = (this._importRevision || 0) + 1;
@@ -7164,9 +7183,10 @@ class UniCanvasWidget {
       return;
     }
     finally { URL.revokeObjectURL(url); this.fileInput.value = ""; }
+    if (expectedRevision !== undefined && expectedRevision !== this._mcpRevision) return;
     if (this._disposed || this._isRestoring || this.editingBlocked || importRevision !== this._importRevision) return;
-    if (!this.panorama && isPanoramaCandidate(img.width, img.height)) {
-      const choice = await this.choosePanoramaImport(img);
+    if (!this.panorama && (panorama === true || isPanoramaCandidate(img.width, img.height))) {
+      const choice = panorama === undefined ? await this.choosePanoramaImport(img) : panorama ? "panorama" : "image";
       if (choice === "cancel" || this._disposed || this._isRestoring || this.editingBlocked || importRevision !== this._importRevision) return;
       if (choice === "panorama") {
         if (this.isStagingActive() || this.sam.busy) { this.setStatus("Finish generation and segmentation before entering panorama mode", true); return; }
@@ -7538,7 +7558,7 @@ class UniCanvasWidget {
       config: this._isConfigLinked() ? resolveConfigDrawSettings(this.node?.graph || app.graph, this.node) : null };
   }
 
-  async draw() {
+  async draw({ useUploadedReferences = false } = {}) {
     if (this.editingBlocked || this._isRestoring || this._disposed) return;
     if (this.isPointerDown || this.historyGestureActive || this.transformDraft || this.poseEditor?.isGestureActive?.()) {
       this.setStatus("Finish the current edit before generating.", true);
@@ -7556,9 +7576,19 @@ class UniCanvasWidget {
     this._stopRequested = false;
     this._drawDebugId = null;
     this._generationPreparing = true;
+    if (this._mcpRevision !== undefined) {
+      this._mcpJobId = String((this._mcpJobSequence = (this._mcpJobSequence || 0) + 1));
+      this._mcpGenerationProgress = { stage: "preparing", progress: 0, message: "Preparing generation." };
+    }
     this.syncInteractionLock();
     try {
       const request = this.captureGenerationSettings();
+      if (useUploadedReferences) {
+        request.editReferenceOverride = {
+          images: this.editReferenceImages(),
+          use_layers: this.settings.edit_use_layers_as_reference !== false,
+        };
+      }
       const preparation = { cancelled: false };
       preparation.stopped = new Promise(resolve => {
         this._cancelGenerationPreparation = () => { preparation.cancelled = true; resolve(); };
@@ -7572,6 +7602,9 @@ class UniCanvasWidget {
     } catch (error) {
       this.setStatus(`Generation failed: ${error.message || error}`, true);
     } finally {
+      if (this._stopRequested && this._mcpGenerationProgress?.stage !== "cancelled") {
+        this._mcpGenerationProgress = { stage: "cancelled", progress: 1, message: "Generation stopped." };
+      }
       this._cancelGenerationPreparation = null;
       this._generationPreparing = false;
       this._generationLocked = false;
@@ -7581,7 +7614,7 @@ class UniCanvasWidget {
     }
   }
 
-  async runGeneration({ settings: requestSettings, loader, modelBase, inferenceSize, config, preparation } = this.captureGenerationSettings()) {
+  async runGeneration({ settings: requestSettings, loader, modelBase, inferenceSize, config, preparation, editReferenceOverride } = this.captureGenerationSettings()) {
     if (this.drawInProgress) return;
     const prepare = work => preparation ? Promise.race([work, preparation.stopped]) : work;
     const requestDocumentRevision = this._documentRevision || 0;
@@ -7630,9 +7663,9 @@ class UniCanvasWidget {
         this.drawInProgress = true;
         this.drawBtn.disabled = true;
         try {
-          const refs = await prepare(loadConfigReferences(resolved.references));
+          const refs = editReferenceOverride?.images ?? await prepare(loadConfigReferences(resolved.references));
           if (preparation?.cancelled || this._stopRequested) return;
-          configOverrides = { ...resolved.settings, edit_reference_images: refs, edit_use_layers_as_reference: true };
+          configOverrides = { ...resolved.settings, edit_reference_images: refs, edit_use_layers_as_reference: editReferenceOverride?.use_layers ?? true };
         } catch (err) {
           this.setStatus(`VNCSS Config references: ${err.message || err} - queueing the workflow for this draw.`);
         } finally {
@@ -7690,6 +7723,7 @@ class UniCanvasWidget {
       // widget.value, which ComfyUI persists in the workflow draft (localStorage quota).
       // stateWidget.serializeValue adds it to the queued prompt only.
       this._queuedDraw = this._buildDrawPayload(drawContext);
+      if (editReferenceOverride) this._queuedDraw.edit_reference_override = editReferenceOverride;
       this._queuedDrawSettings = requestSettings;
       // The widget value has to be current before queuePrompt serializes the graph, so the
       // debounced settings sync is flushed synchronously here.
@@ -7739,7 +7773,7 @@ class UniCanvasWidget {
       }
       this.render();
       this.setStatus(`GENERATE complete (${this.stagingItems.length} staged)${performance ? ` - ${performance}` : ""}`);
-      this.updateGenerationProgress({ progress: 1, message: "Complete", step: Number(requestSettings.steps) || 0, steps: Number(requestSettings.steps) || 0 }, true);
+      this.updateGenerationProgress({ progress: 1, stage: "complete", message: "Complete", step: Number(requestSettings.steps) || 0, steps: Number(requestSettings.steps) || 0 }, true);
     } catch (err) {
       if (err?.cancelled || this._stopRequested) {
         this.setStatus("Generation stopped - VRAM freed");
@@ -7980,6 +8014,13 @@ class UniCanvasWidget {
   }
 
   updateGenerationProgress(progress, visible = this.drawInProgress) {
+    if (this._mcpRevision !== undefined) {
+      this._mcpProgress = { stage: progress?.stage ?? "running", progress: progress?.progress ?? 0,
+        message: progress?.message ?? "", step: progress?.step ?? 0, steps: progress?.steps ?? 0 };
+      if (this._generationPreparing || this._generationLocked || this.drawInProgress) {
+        this._mcpGenerationProgress = this._mcpProgress;
+      }
+    }
     if (!this.generationProgress) return;
     const value = Math.max(0, Math.min(1, Number(progress?.progress) || 0));
     const step = Number(progress?.step) || 0;
@@ -8415,7 +8456,8 @@ class UniCanvasWidget {
     try {
       const state = JSON.parse(value);
       state.settings = { ...(this._queuedDrawSettings || state.settings || {}) };
-      if (refs.length) state.settings.edit_reference_images = refs;
+      if (this._queuedDraw?.edit_reference_override) delete state.settings.edit_reference_images;
+      else if (refs.length) state.settings.edit_reference_images = refs;
       if (this._queuedDraw) state.settings.queued_draw = this._queuedDraw;
       return JSON.stringify(state);
     } catch (_) {
@@ -8425,6 +8467,7 @@ class UniCanvasWidget {
 
   syncSettingsToWidget() {
     if (this._isRestoring) return;
+    if (this._mcpRevision !== undefined) this._mcpRevision++;
     clearTimeout(this.settingsSyncTimer);
     this.settingsSyncTimer = window.setTimeout(() => this.writeLightStateToWidget(), 250);
   }
@@ -8437,6 +8480,7 @@ class UniCanvasWidget {
 
   syncLightStateToWidget() {
     if (this._isRestoring) return;
+    if (this._mcpRevision !== undefined) this._mcpRevision++;
     clearTimeout(this.settingsSyncTimer);
     this.settingsSyncTimer = window.setTimeout(() => this.writeLightStateToWidget(), 80);
   }
@@ -9353,6 +9397,107 @@ class UniCanvasWidget {
     return perFamily[this.getModelBase()] ?? 4;
   }
 
+  hasEditModel() {
+    return getUniCanvasModelModule(this.getModelBase()).isEditModel === true;
+  }
+
+  _generationInFlightForMcp() {
+    return this._generationPreparing || this._generationLocked || this.drawInProgress;
+  }
+
+  async runMcpSettings({ action, preset_id: presetId, settings: patch = {}, revision }) {
+    const defaults = {
+      ...makeDefaultUniCanvasSettings(),
+      ...getUniCanvasModelModule(this.getModelBase()).defaults,
+      ...getUniCanvasModelLoader(this.settings.model_loader).defaults,
+    };
+    delete defaults.draw_id;
+    delete defaults.selected_preset_id;
+    delete defaults.edit_reference_images;
+    delete defaults.edit_use_layers_as_reference;
+    delete defaults.qwen21_turbo_previous_settings;
+    const writable = Object.keys(defaults).filter(key => ["string", "boolean", "number"].includes(typeof defaults[key]) || key === "lora_stack");
+    const configLinked = this._isConfigLinked();
+    const keys = configLinked ? writable.filter(key => !MCP_MODEL_SETTINGS.has(key)) : writable;
+    if (action === "get") {
+      const resolved = configLinked ? resolveConfigDrawSettings(this.node?.graph || app.graph, this.node) : null;
+      const config = resolved ? {
+        mode: resolved.unsupported ? "queue" : "direct",
+        reason: resolved.unsupported ?? null,
+        settings: resolved.settings ?? null,
+        reference_slots: resolved.references?.map(reference => reference.slot) ?? null,
+      } : null;
+      return {
+        family: this.getModelBase(), config_linked: configLinked, config,
+        preset_id: this.getActivePreset()?.id ?? null, edit_model: this.hasEditModel(), writable: keys,
+        settings: Object.fromEntries(keys.map(key => [key, this.settings[key] ?? defaults[key]])),
+        defaults: Object.fromEntries(keys.map(key => [key, defaults[key]])),
+      };
+    }
+    if (action === "enhance_prompt") {
+      const button = [...this.promptBox.querySelectorAll("[data-enhance=positive]")].find(item => !item.hidden && !item.disabled);
+      if (!button || !this.settings.positive?.trim()) throw new Error("Prompt enhancement is unavailable for the current model or prompt.");
+      await runEnhance(this, button);
+      if (this._mcpProgress?.stage === "error") throw new Error(this._mcpProgress.message);
+    } else if (action === "refresh_models") {
+      const previousStatus = this._mcpProgress;
+      await this._loadAssets();
+      if (this._mcpProgress !== previousStatus && this._mcpProgress?.stage === "error") throw new Error(this._mcpProgress.message);
+    } else if (action === "select_preset" || action === "turbo") {
+      if (configLinked) throw new Error("The linked VNCSS Config owns model selection.");
+      const preset = presetId ? this.getPresetById(presetId) : this.getActivePreset();
+      if (!preset) throw new Error("Select an installed or registered preset by ID.");
+      if (action === "turbo") {
+        if (!preset.turbo || preset.id !== this.getActivePreset()?.id) throw new Error("Select a preset with Turbo support first.");
+        this.togglePresetTurbo(preset.id);
+      } else this.selectPreset(preset.id, { showDependencies: false });
+    } else if (action === "update") {
+      if (revision !== undefined && revision !== this._mcpRevision) throw new Error("Canvas revision changed. Inspect again.");
+      if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("Provide a settings object.");
+      const family = patch.generation_mode === undefined ? null : UNICANVAS_MODEL_ALIASES[String(patch.generation_mode).toLowerCase()];
+      const loader = patch.model_loader === undefined ? null : UNICANVAS_LOADER_ALIASES[String(patch.model_loader).toLowerCase()];
+      if ((patch.generation_mode !== undefined && !family) || (patch.model_loader !== undefined && !loader)) {
+        throw new Error("Use a mode and loader from unicanvas_models.");
+      }
+      const nextDefaults = { ...defaults, ...(family ? getUniCanvasModelModule(family).defaults : {}) };
+      const modelEdit = Object.keys(patch).some(key => MCP_MODEL_SELECTION.has(key));
+      for (const [key, value] of Object.entries(patch)) {
+        if (!Object.hasOwn(nextDefaults, key) || key === "edit_use_layers_as_reference" || (configLinked && MCP_MODEL_SETTINGS.has(key))) {
+          throw new Error("Setting is not writable: " + key);
+        }
+        if (key === "lora_stack") {
+          if (!Array.isArray(value) || value.length > LORA_STACK_MAX || value.some(item => !item
+            || !this.assets.loras.includes(item.name) || !Number.isFinite(item.strength) || Math.abs(item.strength) > 20)) {
+            throw new Error("Provide installed LoRA names with strengths between -20 and 20.");
+          }
+          continue;
+        }
+        const type = typeof nextDefaults[key];
+        if (!["string", "boolean", "number"].includes(type) || typeof value !== type
+            || (type === "string" && value.length > 16384) || (type === "number" && !Number.isFinite(value))) {
+          throw new Error("Invalid value for setting: " + key);
+        }
+        const range = MCP_GENERATION_LIMITS[key];
+        if (range && (value < range[0] || value > range[1])) throw new Error("Setting is outside its supported range: " + key);
+        const asset = [...Object.values(UNICANVAS_MODEL_LOADERS).flatMap(item => item.fields || []),
+          { setting: "sampler_name", asset: "samplers" }, { setting: "scheduler", asset: "schedulers" }].find(field => field.setting === key);
+        if (asset && value && this._assetsLoaded && !this.assets[asset.asset]?.includes(value)) throw new Error("Unavailable choice for " + key + ": " + value);
+      }
+      if (patch.model_selection_mode && patch.model_selection_mode !== "custom") throw new Error("Use select_preset to choose a preset.");
+      if (modelEdit) this.settings.model_selection_mode = "custom";
+      if (family) this.applyGenerationModeDefaults(family);
+      if (loader) this.applyModelLoaderDefaults(loader);
+      Object.assign(this.settings, patch);
+      if (family) this.settings.generation_mode = family;
+      if (loader) this.settings.model_loader = loader;
+      if (modelEdit && !family) this.autoDetectGenerationModeFromModel();
+      this.normalizeGenerationSettings();
+      this.syncPromptControls();
+      this.syncSettingsToWidget();
+    } else throw new Error("Unknown settings action.");
+    return this.runMcpSettings({ action: "get" });
+  }
+
   updateEditRefsBadge() {
     const count = this.editReferenceImages().length;
     this.container.querySelectorAll("[data-edit-refs-badge]").forEach((badge) => {
@@ -9712,6 +9857,7 @@ class UniCanvasWidget {
       console.warn("[VNCCS UniCanvas] Final state flush failed during disposal", err);
     }
     this._disposed = true;
+    this._detachMcp?.();
     disposeModelDependencies(this);
     this._removeScaleEdit?.();
     this.closeEditReferenceImages();
@@ -9760,6 +9906,7 @@ app.registerExtension({
         if (app.extensionManager?.registerSidebarTab) syncUniCanvasStandaloneSidebarTab(UniCanvasWidget, value === true);
       },
     },
+    uniCanvasMcpSetting,
   ],
   setup() {
     // Help "?" tooltips render in a body-level layer so no sidebar clips them.
@@ -9885,6 +10032,7 @@ app.registerExtension({
       clearTimeout(this._vnccsUniCanvasConfigureTimer);
       if (this.uniCanvasWidget) {
         this.uniCanvasWidget._isRestoring = true;
+        this.uniCanvasWidget._mcpRevision++;
         this.uniCanvasWidget._stateLoadRevision = (this.uniCanvasWidget._stateLoadRevision || 0) + 1;
         this.uniCanvasWidget._stateRestoreRevision = (this.uniCanvasWidget._stateRestoreRevision || 0) + 1;
         this.uniCanvasWidget._importRevision = (this.uniCanvasWidget._importRevision || 0) + 1;

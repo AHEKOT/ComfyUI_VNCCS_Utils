@@ -1,0 +1,114 @@
+"""UniCanvas MCP setup is local, explicit and persistent."""
+
+import importlib
+import json
+import os
+import sys
+import types
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock, patch
+
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
+
+
+PACKAGE = "_unicanvas_mcp_test"
+package = types.ModuleType(PACKAGE)
+package.__path__ = [str(Path(__file__).resolve().parents[1])]
+sys.modules[PACKAGE] = package
+bridge = importlib.import_module(f"{PACKAGE}.api.unicanvas_mcp")
+ORIGIN = "http://127.0.0.1:8188"
+
+
+class TestUniCanvasMcpBridge(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "mcp.json"
+        self.make_routes()
+
+    def make_routes(self):
+        routes = web.RouteTableDef()
+        with patch.object(bridge, "_settings_path", return_value=self.path):
+            bridge.register_routes(routes)
+        self.handlers = {(route.method, route.path.rsplit("/", 1)[-1]): route.handler for route in routes}
+
+    async def call(self, path, *, remote="127.0.0.1", data=None, **headers):
+        method = "GET" if data is None else "POST"
+        request = make_mocked_request(method, f"/vnccs/unicanvas/mcp/{path}",
+                                      headers={"Host": "127.0.0.1:8188", **headers}).clone(remote=remote)
+        if data is not None:
+            request.json = AsyncMock(return_value=data)
+        return await self.handlers[method, path](request)
+
+    async def test_initial_settings_exclude_token_and_disabled_server_rejects_clients(self):
+        result = await self.call("settings")
+        self.assertEqual(json.loads(result.text), {"enabled": False, "url": ORIGIN})
+        with self.assertRaises(web.HTTPForbidden):
+            await self.call("sessions")
+        with self.assertRaises(web.HTTPForbidden):
+            await self.call("settings", data={"action": "connection"}, Origin=ORIGIN)
+        self.assertFalse(self.path.exists())
+
+    async def test_enable_connection_and_disable_persist(self):
+        data = {"action": "set_enabled", "enabled": True}
+        result = await self.call("settings", data=data, Origin=ORIGIN)
+        self.assertEqual(json.loads(result.text), {"enabled": True, "url": ORIGIN})
+        connection = await self.call("settings", data={"action": "connection"}, Origin=ORIGIN)
+        config = json.loads(connection.text)
+        self.assertEqual(connection.headers["Cache-Control"], "no-store")
+        token = json.loads(self.path.read_text(encoding="utf-8"))["token"]
+        self.assertGreaterEqual(len(token), 40)
+        self.assertEqual(config, {"url": ORIGIN + "/vnccs/unicanvas/mcp",
+                                  "headers": {"Authorization": "Bearer " + token}})
+        if os.name != "nt":
+            self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        self.make_routes()
+        response = await self.call("sessions", Authorization="Bearer " + token)
+        self.assertEqual(json.loads(response.text), {"sessions": []})
+        await self.call("settings", data={**data, "enabled": False}, Origin=ORIGIN)
+        self.make_routes()
+        with self.assertRaises(web.HTTPForbidden):
+            await self.call("sessions", Authorization="Bearer " + token)
+        await self.call("settings", data=data, Origin=ORIGIN)
+        self.assertEqual((await self.call("sessions", Authorization="Bearer " + token)).status, 200)
+
+    async def test_sessions_need_a_token_and_accept_comfyui_network_clients(self):
+        self.path.write_text('{"enabled":true,"token":"only-a-fixture-token"}', encoding="utf-8")
+        self.make_routes()
+        with self.assertRaises(web.HTTPUnauthorized):
+            await self.call("sessions")
+        response = await self.call("sessions", remote="192.168.1.10", Host="192.168.1.240:8188",
+                                   Authorization="Bearer only-a-fixture-token")
+        self.assertEqual(json.loads(response.text), {"sessions": []})
+
+    async def test_comfyui_settings_work_from_another_machine(self):
+        peer = {"remote": "192.168.1.10", "Host": "192.168.1.240:8188"}
+        origin = "http://192.168.1.240:8188"
+        result = await self.call("settings", **peer)
+        self.assertFalse(json.loads(result.text)["enabled"])
+        await self.call("settings", data={"action": "set_enabled", "enabled": True}, Origin=origin, **peer)
+        connection = await self.call("settings", data={"action": "connection"}, Origin=origin, **peer)
+        self.assertEqual(json.loads(connection.text)["url"], origin + "/vnccs/unicanvas/mcp")
+
+    async def test_enabled_settings_from_the_old_launcher_get_a_local_token(self):
+        self.path.write_text('{"enabled":true,"token":null}', encoding="utf-8")
+        self.make_routes()
+        self.assertTrue(json.loads((await self.call("settings")).text)["enabled"])
+        self.assertTrue(json.loads(self.path.read_text(encoding="utf-8"))["token"])
+
+    async def test_cross_origin_editor_and_settings_are_rejected(self):
+        with self.assertRaises(web.HTTPForbidden):
+            await self.call("editor", Origin="http://example.test")
+        for origin in ({}, {"Origin": "http://example.test"}):
+            with self.subTest(origin=origin), self.assertRaises(web.HTTPForbidden):
+                await self.call("settings", data={"action": "set_enabled", "enabled": True}, **origin)
+            with self.subTest(origin=origin), self.assertRaises(web.HTTPForbidden):
+                await self.call("settings", data={"action": "connection"}, **origin)
+        self.assertFalse(self.path.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

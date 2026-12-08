@@ -225,7 +225,7 @@ function canvasImage(widget) {
   return out.toDataURL("image/jpeg", 0.92);
 }
 
-async function runEnhance(widget, button) {
+export async function runEnhance(widget, button) {
   if (button.classList.contains("working")) return;
   const kind = button.dataset.enhance;
   const textarea = button.parentElement.querySelector("textarea");

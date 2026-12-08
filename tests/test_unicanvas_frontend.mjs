@@ -57,7 +57,7 @@ test("scheduler survives pending assets and repairs blank or unavailable restore
 
 
 test("imported UniCanvas images immediately refresh the layer list", () => {
-    const method = source.match(/async importFile\(file\) \{[\s\S]*?\n  \}\n\n  loadImage\(src\)/);
+    const method = source.match(/async importFile\(file[^\n]*\) \{[\s\S]*?\n  \}\n\n  loadImage\(src\)/);
     assert.ok(method, "UniCanvas importFile method not found");
 
     const addLayerIndex = method[0].indexOf('this.addLayer("raster"');
@@ -274,12 +274,12 @@ test("a linked VNCSS Config hides model, family, turbo and LoRA controls and dri
     const family = source.slice(source.indexOf("  syncConfigFamily() {"), source.indexOf("  syncConfigOverride() {"));
     assert.ok(family.includes("resolveConfigDrawSettings(") && family.includes("detectModuleForModelName("), "the family follows the config's model file");
     assert.ok(family.includes("forcedMode"), "a checkpoint config stays SDXL");
-    const capture = source.slice(source.indexOf("  captureGenerationSettings() {"), source.indexOf("  async draw() {"));
+    const capture = source.slice(source.indexOf("  captureGenerationSettings() {"), source.indexOf("  async draw("));
     assert.match(capture, /this\.syncConfigFamily\(\)/, "GENERATE captures the config family before asynchronous preparation");
-    const draw = source.slice(source.indexOf("  async draw() {"), source.indexOf("  async runGeneration("));
-    assert.ok(draw.indexOf("const request = this.captureGenerationSettings();") < draw.indexOf("await Promise.race"), "the request settings are captured before awaiting saves and assets");
+    const draw = source.slice(source.indexOf("  async draw("), source.indexOf("  async runGeneration("));
+    assert.match(draw, /const request = this\.captureGenerationSettings\(\);[\s\S]*?await Promise\.race/, "the request settings are captured before awaiting saves and assets");
     assert.match(draw, /Promise\.all\(\[this\.stateUploadPromise, this\._assetsReady\]\)/, "preparation still waits for both saves and assets");
-    assert.match(source, /this\.drawInProgress = true;\s*this\.drawBtn\.disabled = true;\s*try \{\s*const refs = await prepare\(loadConfigReferences/, "GENERATE locks the button before loading references");
+    assert.match(source, /this\.drawInProgress = true;\s*this\.drawBtn\.disabled = true;\s*try \{\s*const refs = [^\n]*await prepare\(loadConfigReferences/, "GENERATE locks the button before loading references");
 });
 
 test("family detection reads the file name only, prefers the most specific pattern and keeps the loader", async () => {
