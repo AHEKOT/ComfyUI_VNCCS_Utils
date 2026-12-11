@@ -82,19 +82,25 @@ can run without an editor session.
    the requested blend with the scene. Leave enough room around the
    expected outline inside the edit area. For example, a seated figure
    needs room for the head, arms, knees, and feet in the final pose.
-   For a new object or pose whose final silhouette is unknown, use a
-   **filled rectangle** with room for variations in pose, scale, and
-   placement. Call `paint(tool=lasso, opacity=1)` with exactly four
-   world-coordinate corners in order around the rectangle. For an
-   elongated subject such as a lying figure, size the rectangle to fit
-   the entire pose and gesture. Use a closely traced mask when editing
-   an existing object whose contour must be preserved.
+   For a new object or pose, use a **filled rectangle** with room for
+   variations in pose, scale, and placement. Call
+   `paint(tool=lasso, opacity=1)` with exactly four world-coordinate corners
+   in order around the rectangle. For a lying figure, leave space inside
+   the same rectangle for the head, feet, and raised hand with its full
+   gesture. Reuse an existing mask only if its preview shows a filled
+   rectangle that fits the requested placement. Keep any differently
+   shaped mask hidden during this edit and create the rectangle on a
+   separate mask layer. Use a closely traced mask when editing an existing
+   object whose contour must be preserved.
    Cover both the old and new footprints if the edit must remove the old
    object as well. Use `view(bbox)` in world coordinates to enclose the
    entire mask. Judge object size by how much of the full image the mask
-   covers. For medium and large objects, limit the generation bbox area
-   (width × height) to three times the area of the mask's tight bounding
-   box. For very small objects, the limit is four times that area.
+   covers. Expand the generation bbox within the image to the target area
+   (width × height). Use three times the area of the mask's tight bounding
+   box for medium and large objects and four times that area for very
+   small objects. If the target does not fit within the image, use the
+   largest bbox that stays inside the image, contains the entire mask,
+   and stays within the target area.
    Protect unrelated content outside the edit area.
 2. Make the mask **fully opaque inside the area to regenerate**. Use a
    visible, unlocked mask layer with `opacity: 1`. Pass `opacity: 1`
