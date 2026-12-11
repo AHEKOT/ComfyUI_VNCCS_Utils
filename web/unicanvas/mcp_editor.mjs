@@ -1,14 +1,14 @@
 import {
   canvasRequest, createCanvasDocument, deleteCanvasDocument, ensureCanvasDocument,
   openCanvasDocument, renameCanvasDocument,
-} from "./documents.mjs?v=1796970543498";
-import { applyLayerColorMatch, COLOR_MATCH_METHODS, importPSDFile, removeLayerBackground } from "./layer_tools.mjs?v=1796970543498";
-import { buildUniCanvasBboxCompositeCanvas } from "./modes.mjs?v=1796970543498";
-import { autoNameLayers } from "./naming.mjs?v=1796970543498";
-import { referenceSlotName } from "./prompt_guide.mjs?v=1796970543498";
-import { meshCornersToQuad } from "./transform.mjs?v=1796970543498";
+} from "./documents.mjs?v=1796972125619";
+import { applyLayerColorMatch, COLOR_MATCH_METHODS, importPSDFile, removeLayerBackground } from "./layer_tools.mjs?v=1796972125619";
+import { buildUniCanvasBboxCompositeCanvas } from "./modes.mjs?v=1796972125619";
+import { autoNameLayers } from "./naming.mjs?v=1796972125619";
+import { referenceSlotName } from "./prompt_guide.mjs?v=1796972125619";
+import { meshCornersToQuad } from "./transform.mjs?v=1796972125619";
 import { decompositionAssets, missingDecompositionAssets, rememberDecompositionSelection,
-  resolveDecompositionSelection, startDecomposition } from "./decompose.mjs?v=1796970543498";
+  resolveDecompositionSelection, startDecomposition } from "./decompose.mjs?v=1796972125619";
 
 const ROOT = "/vnccs/unicanvas/mcp";
 const widgets = new Map();
@@ -28,7 +28,17 @@ function applyEnabled(value) {
   else {
     socket?.close();
     socket = null;
+    scheduleConnectionCheck(5000);
   }
+}
+
+function scheduleConnectionCheck(delay = 1500) {
+  clearTimeout(reconnect);
+  if (!widgets.size) return;
+  reconnect = setTimeout(() => {
+    enabled = undefined;
+    connect();
+  }, delay);
 }
 
 export function setUniCanvasMcpEnabled(value) {
@@ -47,6 +57,7 @@ export function attachUniCanvasMcp(widget) {
     clearTimeout(reconnect);
     socket?.close();
     socket = null;
+    enabled = undefined;
   };
 }
 
@@ -54,13 +65,17 @@ function connect() {
   if (connecting || socket || !widgets.size || enabled === false) return;
   connecting = (async () => {
     if (enabled === undefined) {
-      const response = await fetch(ROOT + "/enabled", { cache: "no-store" });
+      const response = await fetch(ROOT + "/enabled", { cache: "no-store", signal: AbortSignal.timeout(8000) });
       if (!response.ok) throw new Error(`UniCanvas MCP status request failed (${response.status}).`);
       const status = await response.json();
       if (typeof status?.enabled !== "boolean") throw new Error("Invalid UniCanvas MCP status response.");
       if (enabled === undefined) enabled = status.enabled;
     }
-    if (!enabled || !widgets.size) return;
+    if (!widgets.size) return;
+    if (!enabled) {
+      scheduleConnectionCheck(5000);
+      return;
+    }
     const url = new URL(ROOT + "/editor", location.href);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     const connection = socket = new WebSocket(url);
@@ -68,10 +83,9 @@ function connect() {
     connection.addEventListener("close", () => {
       if (socket !== connection) return;
       socket = null;
-      enabled = undefined;
-      reconnect = setTimeout(connect, 1500);
+      scheduleConnectionCheck();
     });
-  })().catch(() => { if (widgets.size) reconnect = setTimeout(connect, 1500); }).finally(() => { connecting = null; });
+  })().catch(() => scheduleConnectionCheck()).finally(() => { connecting = null; });
 }
 
 async function reply(connection, event) {

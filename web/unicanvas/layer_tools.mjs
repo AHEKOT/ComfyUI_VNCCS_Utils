@@ -29,7 +29,7 @@
 import { clamp } from "./input_tools.mjs";
 import { installCustomSelects } from "../shared/custom_select.mjs?v=20261104-scaled-menu";
 import { REMOVE_BG_DEFAULT_PROMPT, removeBgEditSettings, resolveRemoveBgSelection } from "./remove_bg.mjs";
-import { openDecompositionDialog } from "./decompose.mjs?v=1796970543498";
+import { openDecompositionDialog } from "./decompose.mjs?v=1796972125619";
 import { autoNameLayers } from "./naming.mjs";
 
 // Small inline stroke icons (14px in the menu): UI_ICONS lives inside
