@@ -3,6 +3,7 @@
 import json
 import os
 import unittest
+import pytest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
@@ -14,6 +15,21 @@ from tests.helpers.backend_package import service_package
 
 bridge = service_package("_unicanvas_mcp_test")("api.unicanvas_mcp")
 ORIGIN = "http://127.0.0.1:8188"
+
+
+@pytest.mark.parametrize("required", ["layer_count", "layers", "revision"])
+def test_decomposition_mcp_requires_start_arguments(required):
+    from asyncio import run
+
+    pytest.importorskip("mcp")
+    studio = service_package("_unicanvas_mcp_tool_test")("api.unicanvas_mcp_stdio")
+    arguments = {"session_id": "editor", "revision": 3, "action": "start", "layer_id": "source",
+                 "layer_count": 1, "layers": [{"name": "Scarf", "description": "Visible red silk."}]}
+    arguments.pop(required)
+    execute_tool = AsyncMock()
+    response = run(studio.call_tool("unicanvas_decompose_layers", arguments, execute_tool))
+    assert response.isError
+    execute_tool.assert_not_awaited()
 
 
 class TestUniCanvasMcpBridge(unittest.IsolatedAsyncioTestCase):

@@ -54,13 +54,14 @@ IMAGE = schema("object", properties={"path": STRING, "layer_id": STRING, "name":
                additionalProperties=False)
 
 
-def declare(tool_name, description, required=(), *, session=True, **properties):
+def declare(tool_name, description, required=(), *, session=True, conditions=None, **properties):
     if session:
         properties = {"session_id": STRING, "revision": INDEX, **properties}
         required = ("session_id", *required)
     name = f"unicanvas_{tool_name}"
     TOOLS[name] = Tool(name=name, description=description, inputSchema=schema(
-        "object", properties=properties, required=list(required), additionalProperties=False))
+        "object", properties=properties, required=list(required), additionalProperties=False,
+        **({"allOf": conditions} if conditions else {})))
 
 
 declare("sessions", "List open UniCanvas editors (standalone or graph node) and their session IDs.", session=False)
@@ -113,10 +114,23 @@ declare("pose", "Open the live pose editor, generate a pose from a text prompt w
 declare("generation", "Start the native Generate operation, report progress, stop it, or select/accept/discard a staged result. Accept clears the other candidates. Set use_uploaded_references on start to use Edit uploads in place of linked VNCSS Config reference inputs for this run.",
         ("action",), action=choice("start", "status", "stop", "select", "accept", "discard", "visibility"),
         staging_id=STRING, job_id=STRING, use_uploaded_references=BOOLEAN)
+declare("decompose_layers", "Decompose a raster layer with Ming Image. Before start, use preview(target=layer) and pass its revision. Ask the user for the layer count when absent. Analyze the image yourself and send exactly that many named English descriptions, front to back. For each manually specified layer preserve the user's instruction and add only visible details about that content. Use job_id for status or stop. On success the layers are added automatically, and status returns their IDs. When selection_required is returned, ask the user to choose a variant for each listed role and pass those choices to start. If the selected weights are missing, install that pair via models(install_decompose).",
+        ("action",), conditions=[
+            {"if": {"properties": {"action": {"const": "start"}}}, "then": {"required": ["revision", "layer_id", "layer_count", "layers"]}},
+            {"if": {"properties": {"action": {"enum": ["status", "stop"]}}}, "then": {"required": ["job_id"]}},
+        ], action=choice("start", "status", "stop"), layer_id=STRING, job_id=STRING,
+        layer_count=schema("integer", minimum=1, maximum=16), model=choice("int8_convrot", "bf16"),
+        encoder=choice("w4a8", "int8_convrot", "bf16"), layers=schema("array", minItems=1, maxItems=16,
+            items=schema("object", properties={"name": schema("string", minLength=1, maxLength=160),
+                                              "description": schema("string", minLength=1, maxLength=1024)},
+                         required=["name", "description"], additionalProperties=False)))
 declare("models", "Get installed models, loaders, samplers and model capabilities, registered presets and their settings, dependency availability, or download progress. Installation uses registered assets only.",
-        ("action",), session=False, action=choice("assets", "presets", "dependencies", "status", "install_preset", "install_dependencies",
-                                                "qwen_turbo_status", "install_qwen_turbo"),
+        ("action",), session=False, conditions=[
+            {"if": {"properties": {"action": {"const": "install_decompose"}}}, "then": {"required": ["model", "encoder"]}},
+        ], action=choice("assets", "presets", "dependencies", "status", "install_preset", "install_dependencies",
+                                                "qwen_turbo_status", "install_qwen_turbo", "decompose_assets", "install_decompose"),
         generation_mode=STRING, preset_id=STRING, model_loader=STRING, model_name=STRING, clip_name=STRING,
+        model=choice("int8_convrot", "bf16"), encoder=choice("w4a8", "int8_convrot", "bf16"),
         vae_name=STRING, kind=choice("assets", "turbo"), download_keys=schema("array", items=STRING, maxItems=50))
 declare("settings", "Read or update the editor's model and generation settings. Read returns writable keys and defaults for the active family. Select a preset by preset_id, or set generation_mode, model_loader and asset names for a custom model.",
         ("action",), action=choice("get", "update", "select_preset", "turbo", "refresh_models", "enhance_prompt"),

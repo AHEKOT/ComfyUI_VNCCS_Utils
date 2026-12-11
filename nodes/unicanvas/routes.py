@@ -15,6 +15,7 @@ from .assets import _get_checkpoint_names, _get_unicanvas_assets
 from .color_match import _run_unicanvas_color_match
 from .constants import _MAX_UPLOAD_BYTES
 from .debug import debug_enabled, debug_event, set_unicanvas_debug
+from .decompose import model_action as decompose_model_action, run_decomposition
 from .describe_layers import _run_unicanvas_describe_layers
 from .draw import DrawCancelled, _run_unicanvas_draw, interrupt_draw
 from .enhance import _run_unicanvas_enhance_prompt, load_default_prompts
@@ -97,6 +98,8 @@ def _start_qwen_turbo_download():
 
 def run_mcp_model_action(args):
     action = args["action"]
+    if action in {"decompose_assets", "install_decompose"}:
+        return decompose_model_action(args)
     if action == "assets":
         return _get_unicanvas_assets()
     if action == "presets":
@@ -249,6 +252,47 @@ def register_unicanvas_routes() -> None:
             traceback.print_exc()
             draw_id = str(payload.get("debug_id") or "unknown")
             _set_draw_progress(draw_id, "error", 1.0, 0, 0, str(exc))
+            return web.json_response({"error": str(exc)}, status=400 if isinstance(exc, ValueError) else 500)
+
+    @PromptServer.instance.routes.get("/vnccs/unicanvas/decompose/assets")
+    async def vnccs_unicanvas_decompose_assets(_request):
+        return web.json_response(decompose_model_action({"action": "decompose_assets"}))
+
+    @PromptServer.instance.routes.post("/vnccs/unicanvas/decompose/install")
+    async def vnccs_unicanvas_decompose_install(request):
+        request = await limit_request_body(request, 4096)
+        if request is None:
+            return web.json_response({"error": "Model selection is too large."}, status=413)
+        try:
+            payload = await request.json()
+            if not isinstance(payload, dict):
+                raise ValueError("Expected a model selection object.")
+            return web.json_response(decompose_model_action({**payload, "action": "install_decompose"}))
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
+    @PromptServer.instance.routes.post("/vnccs/unicanvas/decompose")
+    async def vnccs_unicanvas_decompose(request):
+        request = await limit_request_body(request, _MAX_UPLOAD_BYTES * 2 + 64 * 1024)
+        if request is None:
+            return web.json_response({"error": "Decomposition payload is too large."}, status=413)
+        draw_id = None
+        try:
+            payload = await request.json()
+            if not isinstance(payload, dict):
+                raise ValueError("Expected a decomposition request object.")
+            candidate = payload.get("debug_id")
+            if isinstance(candidate, str) and 0 < len(candidate) <= 256:
+                draw_id = candidate
+            async with _DRAW_LOCK:
+                return web.json_response(await asyncio.to_thread(run_decomposition, payload))
+        except (DrawCancelled,) + interrupt_types():
+            if draw_id:
+                _set_draw_progress(draw_id, "cancelled", 1.0, message="Decomposition stopped")
+            return web.json_response({"cancelled": True})
+        except Exception as exc:
+            if draw_id:
+                _set_draw_progress(draw_id, "error", 1.0, message=str(exc))
             return web.json_response({"error": str(exc)}, status=400 if isinstance(exc, ValueError) else 500)
 
     @PromptServer.instance.routes.post("/vnccs/unicanvas/interrupt")

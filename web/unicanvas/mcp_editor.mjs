@@ -1,12 +1,14 @@
 import {
   canvasRequest, createCanvasDocument, deleteCanvasDocument, ensureCanvasDocument,
   openCanvasDocument, renameCanvasDocument,
-} from "./documents.mjs?v=1796576669385";
-import { applyLayerColorMatch, COLOR_MATCH_METHODS, importPSDFile, removeLayerBackground } from "./layer_tools.mjs?v=1796576669385";
-import { buildUniCanvasBboxCompositeCanvas } from "./modes.mjs?v=1796576669385";
-import { autoNameLayers } from "./naming.mjs?v=1796576669385";
-import { referenceSlotName } from "./prompt_guide.mjs?v=1796576669385";
-import { meshCornersToQuad } from "./transform.mjs?v=1796576669385";
+} from "./documents.mjs?v=1796970543498";
+import { applyLayerColorMatch, COLOR_MATCH_METHODS, importPSDFile, removeLayerBackground } from "./layer_tools.mjs?v=1796970543498";
+import { buildUniCanvasBboxCompositeCanvas } from "./modes.mjs?v=1796970543498";
+import { autoNameLayers } from "./naming.mjs?v=1796970543498";
+import { referenceSlotName } from "./prompt_guide.mjs?v=1796970543498";
+import { meshCornersToQuad } from "./transform.mjs?v=1796970543498";
+import { decompositionAssets, missingDecompositionAssets, rememberDecompositionSelection,
+  resolveDecompositionSelection, startDecomposition } from "./decompose.mjs?v=1796970543498";
 
 const ROOT = "/vnccs/unicanvas/mcp";
 const widgets = new Map();
@@ -219,6 +221,37 @@ async function generation(w, a) {
   if (a.action === "visibility") w.toggleStagingVisibility();
   w.requestRender();
   return { staging_id: stagingId(item) };
+}
+
+async function decomposeLayers(w, a) {
+  if (a.action === "start") {
+    if (!Number.isInteger(a.revision)) throw new Error("Pass the layer preview revision.");
+    const layer = layerById(w, a.layer_id);
+    const catalog = await decompositionAssets();
+    assertEditable(w, a.revision, "decompose_layers");
+    if (!Number.isInteger(a.layer_count) || a.layer_count < 1 || a.layer_count > catalog.max_layers
+      || !Array.isArray(a.layers) || a.layers.length !== a.layer_count
+      || a.layers.some(part => !part || !part.name?.trim?.() || !part.description?.trim?.()
+        || part.name.length > 160 || part.description.length > 1024)) {
+      throw new Error("Pass a valid layer count and exactly that many named layer descriptions.");
+    }
+    if (catalog.missing_nodes.length) throw new Error("Update ComfyUI to use Ming Image decomposition.");
+    const { selection, choices } = resolveDecompositionSelection(catalog, a);
+    const missing = missingDecompositionAssets(catalog, selection);
+    if (missing.length || Object.keys(choices).length) {
+      return { missing_assets: missing, selection, selection_required: choices, variants: catalog.assets };
+    }
+    startDecomposition(w, layer, { ...selection, layer_count: a.layer_count, layers: a.layers });
+    rememberDecompositionSelection(selection, ["model", "encoder"].filter(role => a[role] !== undefined));
+    return generationStatus(w);
+  }
+  if (!["status", "stop"].includes(a.action)) throw new Error("Choose start, status or stop for layer decomposition.");
+  if (!a.job_id) throw new Error("Pass the decomposition job ID.");
+  if (a.job_id !== w._mcpDecompositionJobId) throw new Error("This decomposition job is no longer current.");
+  if (a.action === "status" && w._mcpDecompositionResult) {
+    return { running: false, stage: "complete", job_id: a.job_id, ...w._mcpDecompositionResult };
+  }
+  return generation(w, a);
 }
 
 async function documentCommand(w, a) {
@@ -665,14 +698,14 @@ function assertEditable(w, revision, tool) {
 }
 
 const commands = {
-  preview, generation, document: documentCommand, layer: layerCommand, paint, sam, transform, view,
+  preview, generation, decompose_layers: decomposeLayers, document: documentCommand, layer: layerCommand, paint, sam, transform, view,
   history: (w, a) => { if (a.action === "undo") w.undo(); else w.redo(); return {}; },
   import: importMedia, export: exportMedia, enhance_layer: enhanceLayer, pose,
   settings: (w, a) => w.runMcpSettings(a), edit_references: references,
 };
 
 const readActions = {
-  generation: ["status", "stop"], document: ["list"], edit_references: ["get"],
+  generation: ["status", "stop"], decompose_layers: ["status", "stop"], document: ["list"], edit_references: ["get"],
   settings: ["get"], pose: ["inspect"], view: ["fit", "pan", "zoom"],
 };
 

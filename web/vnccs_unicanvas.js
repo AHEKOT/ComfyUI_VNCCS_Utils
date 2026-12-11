@@ -2,24 +2,24 @@
  * VNCCS UniCanvas - in-node infinite canvas for SDXL img2img/inpaint.
  */
 
-import { UniCanvasPoseEditor } from "./unicanvas/pose.mjs?v=1796576669385";
-import { POSE_ICON, isImageLayer, serializePose, poseGenerationLayer, poseCharacterIssue, mergePoseCache } from "./unicanvas/pose_state.mjs?v=1796576669385";
+import { UniCanvasPoseEditor } from "./unicanvas/pose.mjs?v=1796970543498";
+import { POSE_ICON, isImageLayer, serializePose, poseGenerationLayer, poseCharacterIssue, mergePoseCache } from "./unicanvas/pose_state.mjs?v=1796970543498";
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { PanoramaOrbitControl, snapAxisAngles } from "./unicanvas/panorama_orbit.mjs?v=1796576669385";
-import { DEFAULT_PANORAMA_CAMERA, PANORAMA_MAX_VIEW, PanoramaDocument, normalizePanorama, isPanoramaCandidate, trimPanoramaHistory } from "./unicanvas/panorama.mjs?v=1796576669385";
+import { PanoramaOrbitControl, snapAxisAngles } from "./unicanvas/panorama_orbit.mjs?v=1796970543498";
+import { DEFAULT_PANORAMA_CAMERA, PANORAMA_MAX_VIEW, PanoramaDocument, normalizePanorama, isPanoramaCandidate, trimPanoramaHistory } from "./unicanvas/panorama.mjs?v=1796970543498";
 import { installCustomSelects } from "./shared/custom_select.mjs?v=20261104-scaled-menu";
-import { installUniCanvasInputTools } from "./unicanvas/input_tools.mjs?v=1796576669385";
-import { canvasRequest, installCanvasDocuments } from "./unicanvas/documents.mjs?v=1796576669385";
-import { installUniCanvasLayerTools, compositeBlendModeToPsd } from "./unicanvas/layer_tools.mjs?v=1796576669385";
-import { attachUniCanvasMcp } from "./unicanvas/mcp_editor.mjs?v=1796576669385";
-import { uniCanvasMcpSetting } from "./unicanvas/mcp_settings.mjs?v=1796576669385";
-import { MODEL_MEMORY_ASSET_FIELDS, sharedModelMemory } from "./unicanvas/model_memory.mjs?v=1796576669385";
-import { installInferenceScaleEdit, inferenceScaleMegapixels, inferenceScaleFromMegapixels, INFERENCE_SCALE_MP_MIN, INFERENCE_SCALE_MP_MAX, INFERENCE_SCALE_MP_STEP } from "./unicanvas/scale_edit.mjs?v=1796576669385";
-import { buildRemoveBgSettings } from "./unicanvas/remove_bg.mjs?v=1796576669385";
-import { AUTO_NAME_MODEL_SETTING, AUTO_NAME_MODELS, AUTO_NAME_SETTING, maybeAutoNameLayer, resolveAutoNameModel } from "./unicanvas/naming.mjs?v=1796576669385";
-import { pickRenderLodScale } from "./unicanvas/render_lod.mjs?v=1796576669385";
-import { loadConfigReferences, resolveConfigDrawSettings } from "./unicanvas/config_bridge.mjs?v=1796576669385";
+import { installUniCanvasInputTools } from "./unicanvas/input_tools.mjs?v=1796970543498";
+import { canvasRequest, installCanvasDocuments } from "./unicanvas/documents.mjs?v=1796970543498";
+import { installUniCanvasLayerTools, compositeBlendModeToPsd } from "./unicanvas/layer_tools.mjs?v=1796970543498";
+import { attachUniCanvasMcp } from "./unicanvas/mcp_editor.mjs?v=1796970543498";
+import { uniCanvasMcpSetting } from "./unicanvas/mcp_settings.mjs?v=1796970543498";
+import { MODEL_MEMORY_ASSET_FIELDS, sharedModelMemory } from "./unicanvas/model_memory.mjs?v=1796970543498";
+import { installInferenceScaleEdit, inferenceScaleMegapixels, inferenceScaleFromMegapixels, INFERENCE_SCALE_MP_MIN, INFERENCE_SCALE_MP_MAX, INFERENCE_SCALE_MP_STEP } from "./unicanvas/scale_edit.mjs?v=1796970543498";
+import { buildRemoveBgSettings } from "./unicanvas/remove_bg.mjs?v=1796970543498";
+import { AUTO_NAME_MODEL_SETTING, AUTO_NAME_MODELS, AUTO_NAME_SETTING, maybeAutoNameLayer, resolveAutoNameModel } from "./unicanvas/naming.mjs?v=1796970543498";
+import { pickRenderLodScale } from "./unicanvas/render_lod.mjs?v=1796970543498";
+import { loadConfigReferences, resolveConfigDrawSettings } from "./unicanvas/config_bridge.mjs?v=1796970543498";
 import {
   EMPTY_CROP,
   TRANSFORM_MODE_LABELS,
@@ -51,11 +51,11 @@ import {
   snapAngle,
   transformDraftBounds,
   translateQuad,
-} from "./unicanvas/transform.mjs?v=1796576669385";
+} from "./unicanvas/transform.mjs?v=1796970543498";
 import {
   forceUniCanvasPresetModelSettings,
   getUniCanvasPresetModelName,
-} from "./unicanvas/presets.mjs?v=1796576669385";
+} from "./unicanvas/presets.mjs?v=1796970543498";
 import {
   buildUniCanvasBboxCompositeCanvas,
   installUniCanvasWidgetModes,
@@ -64,10 +64,10 @@ import {
   syncUniCanvasStandaloneSidebarTab,
   teardownUniCanvasWidgetModes,
   UNICANVAS_STANDALONE_SETTING_ID,
-} from "./unicanvas/modes.mjs?v=1796576669385";
-import { UNICANVAS_QWEN21_MODULE } from "./unicanvas/qwen21.mjs?v=1796576669385";
-import { installUniCanvasHelpTooltips } from "./unicanvas/help.mjs?v=1796576669385";
-import { MODEL_DEPENDENCIES_CSS, checkModelDependencies, disposeModelDependencies } from "./unicanvas/model_dependencies.mjs?v=1796576669385";
+} from "./unicanvas/modes.mjs?v=1796970543498";
+import { UNICANVAS_QWEN21_MODULE } from "./unicanvas/qwen21.mjs?v=1796970543498";
+import { installUniCanvasHelpTooltips } from "./unicanvas/help.mjs?v=1796970543498";
+import { MODEL_DEPENDENCIES_CSS, checkModelDependencies, disposeModelDependencies } from "./unicanvas/model_dependencies.mjs?v=1796970543498";
 
 // ---------------------------------------------------------------------------
 // Staleness gate: keep the tab's extension code in sync with the files on disk
@@ -80,7 +80,7 @@ import { MODEL_DEPENDENCIES_CSS, checkModelDependencies, disposeModelDependencie
 // This probe fetches the served entry with cache: "no-store", compares
 // versions, and reloads the page once when they differ (a sessionStorage guard
 // prevents reload loops; matching versions clear it again).
-const VNCCS_UNICANVAS_VERSION = "1796576669385";
+const VNCCS_UNICANVAS_VERSION = "1796970543498";
 (() => {
   if (typeof window === "undefined" || typeof sessionStorage === "undefined") return;
   const guardKey = "vnccs-unicanvas-version-reload";
@@ -130,8 +130,8 @@ const VNCCS_UNICANVAS_VERSION = "1796576669385";
     event.preventDefault();
   }, true);
 })();
-import { PROMPT_GUIDE_CSS, indexModelDescriptors, promptGuideText, referenceConventionHint, referenceSlotName, renderPromptGuide, resolvePromptGuide } from "./unicanvas/prompt_guide.mjs?v=1796576669385";
-import { PROMPT_ENHANCE_CSS, bindEnhanceSettingsReader, buildPromptEnhanceSettings, installPromptEnhance, promptEnhancePayload, promptEnhanceSettingDefs, runEnhance, stripEnhanceSettings, syncPromptEnhance } from "./unicanvas/prompt_enhance.mjs?v=1796576669385";
+import { PROMPT_GUIDE_CSS, indexModelDescriptors, promptGuideText, referenceConventionHint, referenceSlotName, renderPromptGuide, resolvePromptGuide } from "./unicanvas/prompt_guide.mjs?v=1796970543498";
+import { PROMPT_ENHANCE_CSS, bindEnhanceSettingsReader, buildPromptEnhanceSettings, installPromptEnhance, promptEnhancePayload, promptEnhanceSettingDefs, runEnhance, stripEnhanceSettings, syncPromptEnhance } from "./unicanvas/prompt_enhance.mjs?v=1796970543498";
 
 const VNCCS_DONATE_BANNER_URL = new URL("./shared/assets/VNCCS_Donate_Button.png", import.meta.url).href;
 
@@ -439,6 +439,54 @@ const STYLES = `
 .vnccs-uc-copy-image { display:block; min-height:0; width:100%; max-height:min(45vh, 280px); object-fit:contain; }
 .vnccs-uc-modal-actions { display:flex; justify-content:flex-end; gap:8px; }
 .vnccs-uc-modal-actions .vnccs-uc-btn { height:34px; padding:0 14px; font-size:14px; }
+.vnccs-uc-decompose-overlay { grid-template: minmax(0,1fr) / minmax(0,1fr); }
+.vnccs-uc-decompose { box-sizing:border-box; width:min(540px, calc(100% - 24px)); height:min(540px, calc(100% - 24px)); min-height:0; padding:14px; gap:10px; font-size:13px; }
+.vnccs-uc-decompose > header, .vnccs-uc-decompose > footer { flex:none; }
+.vnccs-uc-decompose-steps { display:flex; flex-wrap:wrap; gap:4px 16px; margin:8px 0 0; padding:0; list-style:none; border-bottom:1px solid var(--uc-border); color:var(--uc-muted); }
+.vnccs-uc-decompose-steps li { padding-bottom:5px; border-bottom:2px solid transparent; }
+.vnccs-uc-decompose-steps [aria-current="step"] { border-color:var(--uc-accent); color:var(--uc-text); font-weight:700; }
+.vnccs-uc-decompose [data-panel] { flex:1; min-height:0; }
+.vnccs-uc-decompose-models { display:grid; align-content:start; gap:10px; overflow:auto; padding:2px; }
+.vnccs-uc-decompose fieldset { border:0; padding:0; margin:0; min-width:0; }
+.vnccs-uc-decompose legend { padding:0; margin-bottom:4px; font-weight:700; }
+.vnccs-uc-decompose [data-variants] { display:grid; gap:4px; }
+.vnccs-uc-decompose [data-variants] label { display:grid; grid-template-columns:auto minmax(0,1fr) auto minmax(64px,auto); align-items:center; gap:8px; min-height:30px; padding:4px 7px; border:1px solid var(--uc-border); border-radius:var(--uc-radius, 6px); cursor:pointer; }
+.vnccs-uc-decompose [data-variants] label:hover { background:var(--uc-hover); }
+.vnccs-uc-decompose [data-variants] label:has(:checked) { background:var(--uc-selected, var(--uc-surface)); border-color:var(--uc-accent); }
+.vnccs-uc-decompose [data-variants] input { margin:0; accent-color:var(--uc-accent); }
+.vnccs-uc-decompose [data-variants] span { color:var(--uc-muted); font-size:11px; text-align:right; font-variant-numeric:tabular-nums; }
+.vnccs-uc-decompose [data-variants] [data-installed="true"] { color:var(--uc-good); }
+.vnccs-uc-decompose-file-summary, .vnccs-uc-decompose-current [data-selected-models], .vnccs-uc-decompose-status { color:var(--uc-muted); font-size:12px; overflow-wrap:anywhere; }
+.vnccs-uc-decompose-layers { display:flex; flex-direction:column; gap:10px; }
+.vnccs-uc-decompose-current { display:flex; flex:none; align-items:center; justify-content:space-between; gap:8px; }
+.vnccs-uc-decompose-current > div { display:grid; }
+.vnccs-uc-decompose-count { display:grid; grid-template-columns:auto minmax(0,1fr) 26px; align-items:center; gap:8px; font-weight:700; }
+.vnccs-uc-decompose-count .vnccs-uc-tool-setting-value { text-align:center; background:var(--uc-surface); border-radius:var(--uc-radius, 6px); }
+.vnccs-uc-decompose-count .vnccs-uc-range { appearance:none; -webkit-appearance:none; min-width:0; width:100%; height:26px; margin:0; background:transparent; }
+.vnccs-uc-decompose-count .vnccs-uc-range::-webkit-slider-runnable-track { height:4px; border-radius:4px; background:linear-gradient(to right,var(--uc-accent) var(--uc-decompose-fill,0%),var(--uc-border) var(--uc-decompose-fill,0%)); }
+.vnccs-uc-decompose-count .vnccs-uc-range::-moz-range-track { height:4px; border-radius:4px; background:var(--uc-border); }
+.vnccs-uc-decompose-count .vnccs-uc-range::-moz-range-progress { height:4px; border-radius:4px; background:var(--uc-accent); }
+.vnccs-uc-decompose-count .vnccs-uc-range::-webkit-slider-thumb { -webkit-appearance:none; width:14px; height:14px; margin-top:-5px; border:0; border-radius:50%; background:var(--uc-accent); }
+.vnccs-uc-decompose-count .vnccs-uc-range::-moz-range-thumb { width:14px; height:14px; border:0; border-radius:50%; background:var(--uc-accent); }
+.vnccs-unicanvas .vnccs-uc-decompose .vnccs-uc-decompose-count .vnccs-uc-range:focus-visible { outline:none; }
+.vnccs-uc-decompose-count .vnccs-uc-range:focus-visible::-webkit-slider-thumb { box-shadow:0 0 0 2px var(--uc-panel),0 0 0 3px var(--uc-accent); }
+.vnccs-uc-decompose-count .vnccs-uc-range:focus-visible::-moz-range-thumb { box-shadow:0 0 0 2px var(--uc-panel),0 0 0 3px var(--uc-accent); }
+.vnccs-uc-decompose-details { display:flex; flex:0 1 auto; flex-direction:column; min-height:0; }
+.vnccs-uc-decompose-details > summary { flex:none; }
+.vnccs-uc-decompose-details::details-content { display:flex; flex:1; flex-direction:column; min-height:0; }
+.vnccs-uc-decompose-instructions { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; align-content:start; scrollbar-gutter:stable; }
+.vnccs-uc-decompose-instructions label { display:grid; grid-template-columns:60px minmax(0,1fr); align-items:center; gap:8px; }
+.vnccs-uc-decompose-instructions input { box-sizing:border-box; width:100%; }
+.vnccs-uc-decompose > footer { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding-top:8px; border-top:1px solid var(--uc-border); }
+.vnccs-uc-decompose .vnccs-uc-modal-actions { margin-left:auto; flex-wrap:wrap; }
+@supports not selector(details::details-content) {
+  .vnccs-uc-decompose-layers { overflow-y:auto; }
+  .vnccs-uc-decompose-details { flex:none; }
+}
+@media (forced-colors:active) {
+  .vnccs-uc-decompose-count .vnccs-uc-range { appearance:auto; }
+  .vnccs-unicanvas .vnccs-uc-decompose .vnccs-uc-decompose-count .vnccs-uc-range:focus-visible { outline:2px solid Highlight; }
+}
 .vnccs-uc-gear svg { width:21px; height:21px; }
 .vnccs-uc-zoom-reset[hidden] { display:none; }
 /* Accordion sections: a header bar with a chevron (closed = pointing right), a body only when open. */
@@ -5019,6 +5067,20 @@ class UniCanvasWidget {
       }
       this.invalidateLayerCaches(entry.layer);
     }
+    if (entry.kind === "decomposeLayers") {
+      const source = this.layers.find(layer => layer.id === entry.sourceId);
+      if (direction === "undo") {
+        const ids = new Set(entry.layers.map(layer => layer.id));
+        entry.layers = entry.layers.map(layer => this.layers.find(item => item.id === layer.id) || layer);
+        this.layers = this.layers.filter(layer => !ids.has(layer.id));
+        if (source) source.visible = entry.sourceVisible;
+        this.activeLayerId = entry.previousActiveLayerId;
+      } else if (source) {
+        this.layers.splice(this.layers.indexOf(source), 0, ...entry.layers);
+        source.visible = false;
+        this.activeLayerId = entry.layers[0].id;
+      }
+    }
     if (entry.kind === "panoramaCamera") {
       if (this.panorama) {
         Object.assign(this.panorama.settings, direction === "undo" ? entry.before : entry.after);
@@ -7880,6 +7942,39 @@ class UniCanvasWidget {
     this.scheduleFullSync();
     this.setStatus("Staging accepted; remaining results discarded");
     maybeAutoNameLayer(this, layer);
+  }
+
+  applyDecomposition({ sourceId, pixelRevision, bounds: rect, parts }) {
+    const source = this.layers.find(layer => layer.id === sourceId);
+    const bounds = source && this.getLayerWorldBounds(source);
+    if (!bounds || source._pixelRevision !== pixelRevision || Object.keys(rect).some(key => rect[key] !== bounds[key])) {
+      throw new Error("The source layer changed. Run decomposition again.");
+    }
+    if (this.transformDraft || this.historyGestureActive || this.poseEditor?.isGestureActive?.()) {
+      throw new Error("The canvas is being edited. Run decomposition again.");
+    }
+    const layers = parts.map(({ name, img }) => {
+      const hiresCanvas = this._createCanvas(img.naturalWidth, img.naturalHeight);
+      hiresCanvas.getContext("2d").drawImage(img, 0, 0);
+      const canvas = this._createCanvas();
+      this.configureImageContext(canvas.getContext("2d")).drawImage(hiresCanvas,
+        rect.x - this.origin.x, rect.y - this.origin.y, rect.width, rect.height);
+      return { id: uid(), name, type: "raster", visible: true, locked: false, opacity: 1,
+        blendMode: "source-over", canvas, hiresCanvas, hiresRect: { ...rect } };
+    });
+    const previousActiveLayerId = this.activeLayerId;
+    const sourceVisible = source.visible;
+    this.layers.splice(this.layers.indexOf(source), 0, ...layers);
+    source.visible = false;
+    this.activeLayerId = layers[0].id;
+    this.pushHistoryEntry({ kind: "decomposeLayers", sourceId, sourceVisible, previousActiveLayerId, layers });
+    this.syncPoseToolToActiveLayer();
+    this.syncActiveLayerControls();
+    this.renderLayerList();
+    this.requestRender();
+    this.syncLightStateToWidget();
+    this.scheduleFullSync();
+    return layers.map(layer => layer.id);
   }
 
   discardStaging() {
