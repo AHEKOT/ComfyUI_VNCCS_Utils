@@ -202,7 +202,7 @@ completion, cancellation, or a confirmed error.
    on the same mask, enlarge it before the next attempt even if its
    previous dimensions looked adequate. Expand the actual painted mask
    where the object needs room and verify it again at full opacity. Use a
-   larger square or circle when the final contour is unknown. Expand the
+   larger filled rectangle when the final contour is unknown. Expand the
    bbox as needed so it contains the enlarged mask. If staging blocks that
    change, discard only the failed candidates from this edit and preserve
    unrelated candidates. If the mask cannot be enlarged within the requested

@@ -56,8 +56,8 @@ can run without an editor session.
   in separate calls with the latest revision.
 - `paint(tool=shape)` fills a `square`, `circle`, or `triangle` from two
   opposite corners. Squares and circles preserve a 1:1 aspect ratio.
-  Build outlines, arbitrary rectangles, or hand lettering from brush
-  strokes. The MCP has no editable text or vector layer or arbitrary
+  On raster layers, build outlines, arbitrary rectangles, or hand lettering
+  from brush strokes. The MCP has no editable text or vector layer or arbitrary
   raster selection tool. `paint(tool=lasso)` fills a closed polygon on
   a mask layer. Pass at least three points and an explicit unlocked mask
   ID. Use `subtract:true` to subtract a shape or lasso area, or
@@ -82,14 +82,20 @@ can run without an editor session.
    the requested blend with the scene. Leave enough room around the
    expected outline inside the edit area. For example, a seated figure
    needs room for the head, arms, knees, and feet in the final pose.
-   If the object's final contour is unknown, use a filled **square or
-   circle** (`paint(tool=shape, shape=square | circle)`) larger than the
-   estimated footprint. Leave room for variations in pose, scale, and
-   placement. Use a closely traced mask for a known contour.
+   For a new object or pose whose final silhouette is unknown, use a
+   **filled rectangle** with room for variations in pose, scale, and
+   placement. Call `paint(tool=lasso, opacity=1)` with exactly four
+   world-coordinate corners in order around the rectangle. For an
+   elongated subject such as a lying figure, size the rectangle to fit
+   the entire pose and gesture. Use a closely traced mask when editing
+   an existing object whose contour must be preserved.
    Cover both the old and new footprints if the edit must remove the old
-   object as well. Use world coordinates and make sure the generation bbox
-   contains the entire intended mask. Protect unrelated content outside
-   the edit area.
+   object as well. Use `view(bbox)` in world coordinates to enclose the
+   entire mask. Judge object size by how much of the full image the mask
+   covers. For medium and large objects, limit the generation bbox area
+   (width × height) to three times the area of the mask's tight bounding
+   box. For very small objects, the limit is four times that area.
+   Protect unrelated content outside the edit area.
 2. Make the mask **fully opaque inside the area to regenerate**. Use a
    visible, unlocked mask layer with `opacity: 1`. Pass `opacity: 1`
    explicitly on **every** `paint` call that paints or erases a generation
