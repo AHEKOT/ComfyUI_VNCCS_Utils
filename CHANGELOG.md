@@ -1,3 +1,11 @@
+# Version 0.7.13
+
+## UniCanvas
+
+* **Automatic MCP fallback.** An open editor switches to HTTP polling when its WebSocket cannot connect or stops responding. Agents keep using the same MCP endpoint and credentials.
+* **Browser handoff.** Reopening UniCanvas in another browser creates a fresh editor session. Discovery prioritizes ready editors in the foreground. Commands for a closed session cannot reach the replacement editor.
+* **More simultaneous editors.** ComfyUI now supports up to 64 browser connections. Inactive HTTP connections expire automatically, freeing capacity for newly opened editors.
+
 # Version 0.7.12
 
 ## UniCanvas

@@ -1,5 +1,5 @@
 import { installCustomSelects } from "../shared/custom_select.mjs?v=20261104-scaled-menu";
-import { setUniCanvasMcpEnabled } from "./mcp_editor.mjs?v=1796972125619";
+import { setUniCanvasMcpEnabled } from "./mcp_editor.mjs?v=1796980200000";
 
 const ROUTE = "/vnccs/unicanvas/mcp/settings";
 

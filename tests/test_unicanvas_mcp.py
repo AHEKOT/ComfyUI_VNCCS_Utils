@@ -1,5 +1,6 @@
 """UniCanvas MCP setup is local, explicit and persistent."""
 
+import asyncio
 import json
 import os
 import unittest
@@ -9,7 +10,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 
 from aiohttp import web
-from aiohttp.test_utils import make_mocked_request
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from tests.helpers.backend_package import service_package
 
 
@@ -118,6 +119,91 @@ class TestUniCanvasMcpBridge(unittest.IsolatedAsyncioTestCase):
             with self.subTest(origin=origin), self.assertRaises(web.HTTPForbidden):
                 await self.call("settings", data={"action": "connection"}, **origin)
         self.assertFalse(self.path.exists())
+
+
+class TestUniCanvasMcpHttpHandoff(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "mcp.json"
+        path.write_text('{"enabled":true,"token":"test-agent-token"}', encoding="utf-8")
+        routes = web.RouteTableDef()
+        with patch.object(bridge, "_settings_path", return_value=path):
+            bridge.register_routes(routes)
+        app = web.Application()
+        app.add_routes(routes)
+        self.client = TestClient(TestServer(app))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+        self.root = "/vnccs/unicanvas/mcp"
+        self.origin = {"Origin": str(self.client.make_url("/")).rstrip("/")}
+        self.agent = {"Authorization": "Bearer test-agent-token"}
+        self.editor = {"id": "1", "mode": "standalone", "ready": True, "canvas_id": "test-canvas"}
+
+    async def post_editor(self, action, **message):
+        return await self.client.post(self.root + "/editor/http", headers=self.origin,
+                                      json={"action": action, **message})
+
+    async def discover(self):
+        response = await self.client.get(self.root + "/sessions", headers=self.agent)
+        self.assertEqual(response.status, 200)
+        return (await response.json())["sessions"]
+
+    async def test_websocket_hands_off_to_http_and_a_command_is_delivered_once(self):
+        async with self.client.ws_connect(self.root + "/editor", headers=self.origin) as socket:
+            await socket.send_json({"type": "ping"})
+            self.assertEqual(await socket.receive_json(timeout=2), {"type": "pong"})
+            discovery = asyncio.create_task(self.discover())
+            query = await socket.receive_json(timeout=2)
+            await socket.send_json({"id": query["id"], "result": {"sessions": [self.editor]}})
+            previous = (await discovery)[0]["session_id"]
+
+        response = await self.post_editor("poll", sessions=[self.editor])
+        self.assertEqual(response.status, 200)
+        browser_id = (await response.json())["browser_id"]
+        session = (await self.discover())[0]
+        self.assertEqual(session["session_id"], f"{browser_id}/1")
+        self.assertNotEqual(previous, session["session_id"])
+
+        def inspect(session_id):
+            return self.client.post(self.root + "/command", headers=self.agent,
+                                    json={"session_id": session_id, "tool": "inspect"})
+
+        self.assertEqual((await inspect(previous)).status, 410)
+        pending = asyncio.create_task(inspect(session["session_id"]))
+        try:
+            async with asyncio.timeout(2):
+                command = None
+                while command is None:
+                    poll = await self.post_editor("poll", browser_id=browser_id, sessions=[self.editor])
+                    command = (await poll.json())["command"]
+            self.assertEqual((command["tool"], command["session"]), ("inspect", "1"))
+            poll = await self.post_editor("poll", browser_id=browser_id, sessions=[self.editor])
+            self.assertIsNone((await poll.json())["command"])
+            reply = {"id": command["id"], "result": {"revision": 3}}
+            self.assertEqual((await self.post_editor("reply", browser_id=browser_id, reply=reply)).status, 204)
+            self.assertEqual(await (await asyncio.wait_for(pending, 2)).json(), {"result": {"revision": 3}})
+        finally:
+            pending.cancel()
+        self.assertEqual((await self.post_editor("close", browser_id=browser_id)).status, 204)
+        self.assertEqual(await self.discover(), [])
+
+    async def test_many_browser_tabs_have_distinct_sessions_and_expire(self):
+        bad_origin = await self.client.post(self.root + "/editor/http", headers={"Origin": "http://other.test"},
+                                            json={"action": "poll", "sessions": [self.editor]})
+        self.assertEqual(bad_origin.status, 403)
+        for index in range(30):
+            with patch.object(bridge, "monotonic", return_value=100):
+                response = await self.post_editor("poll", sessions=[self.editor | {"foreground": index == 29}])
+            self.assertEqual(response.status, 200)
+        with patch.object(bridge, "monotonic", return_value=101):
+            sessions = await self.discover()
+        self.assertEqual(len({item["session_id"] for item in sessions}), 30)
+        self.assertTrue(sessions[0]["foreground"])
+        with patch.object(bridge, "monotonic", return_value=200):
+            self.assertEqual(await self.discover(), [])
+        old_browser = sessions[0]["session_id"].split("/", 1)[0]
+        self.assertEqual((await self.post_editor("poll", browser_id=old_browser, sessions=[self.editor])).status, 410)
 
 
 if __name__ == "__main__":
