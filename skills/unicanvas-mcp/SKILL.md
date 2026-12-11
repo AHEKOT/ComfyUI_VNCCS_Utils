@@ -43,10 +43,17 @@ file edits. If a requested operation is unavailable, explain the limitation
 and offer a supported UniCanvas operation if it meets the user's intent.
 Switch outside UniCanvas only at the user's explicit request.
 
+For an attached or local source image, preserve its original bytes. Pass a
+`path` only when it is accessible to the ComfyUI host, or send the original
+file as `name` + `data_url`. Read [Source file transfer](references/editor.md#source-file-transfer)
+before attaching an image. A failed host path is no reason to resize or
+re-encode a source.
+
 “Draw a red circle on a separate layer” calls for `layer(add)` and
 `paint(tool=shape, shape=circle)`. “Paint a city at night in watercolor” calls
 for `settings(update)` and `generation(start)`. “Replace just the sign” calls
-for a mask on the sign followed by native generation.
+for a mask that covers the full replacement. Before a masked generation,
+verify the [mask coverage and opacity](references/editor.md#generation-masks).
 
 ## Open, edit, and verify
 

@@ -74,6 +74,42 @@ can run without an editor session.
   alpha to keep the selection. To retain an untouched original, segment a
   duplicate.
 
+## Generation masks
+
+1. Plan the mask against `preview(target=bbox)` and the requested result.
+   For an insertion or replacement, cover the **full intended footprint**
+   of the new object, including its extremities and any area needed for
+   the requested blend with the scene. Leave enough room around the
+   expected outline inside the edit area. For example, a seated figure
+   needs room for the head, arms, knees, and feet in the final pose.
+   If the object's final contour is unknown, use a filled **square or
+   circle** (`paint(tool=shape, shape=square | circle)`) larger than the
+   estimated footprint. Leave room for variations in pose, scale, and
+   placement. Use a closely traced mask for a known contour.
+   Cover both the old and new footprints if the edit must remove the old
+   object as well. Use world coordinates and make sure the generation bbox
+   contains the entire intended mask. Protect unrelated content outside
+   the edit area.
+2. Make the mask **fully opaque inside the area to regenerate**. Use a
+   visible, unlocked mask layer with `opacity: 1`. Pass `opacity: 1`
+   explicitly on **every** `paint` call that paints or erases a generation
+   mask, including `lasso`, `shape`, `brush`, and `eraser`. UniCanvas can
+   inherit paint opacity from the previous tool. Prefer a filled lasso or
+   shape for a contiguous area. Use `subtract:true` or a full-opacity eraser
+   for cutouts. Ordinary antialiasing at the outline is fine. Keep the
+   interior solid and the excluded area clear. If an earlier translucent
+   stroke left weak coverage, repaint it at full opacity. Changing the
+   layer opacity alone does not restore alpha in previously painted pixels.
+3. Before generating, use `preview(target=mask)` over the same bbox and
+   compare it with `preview(target=bbox)` using the returned bounds. Check
+   for incomplete coverage, cropped edges, holes, translucent areas, and
+   other visible masks that expand the edit. Correct coverage or opacity
+   and preview again if needed. Use the actual mask geometry to give the
+   object room instead of relying on `grow_mask_by` to fix an undersized mask.
+   For SAM masks, preview the final generation mask after `sam(to_mask)`
+   and fill or repair the intended interior if needed.
+   After generating, follow the [fit check and retry rule](ai.md#check-fit-before-accepting-a-masked-result).
+
 ## Transform and history
 
 - `transform(update)` changes a draft for one layer. For scale, skew,
@@ -93,12 +129,34 @@ can run without an editor session.
   or pose history if the request refers to those edits. Verify the
   intended target before undoing while another person is editing.
 
+## Source file transfer
+
+Apply this to `import`, `edit_references`, and `pose(character)`.
+
+- Use `path` only for a file known to be accessible on the ComfyUI host.
+  A file accessible to Codex or the user's browser can be on a different
+  machine. With a remote ComfyUI connection, a client-local attachment is
+  a `name` + `data_url` input.
+- For `data_url`, read the original file once, encode its bytes as Base64,
+  and send the original filename and matching MIME type in the same MCP
+  call. A PNG remains a PNG. Preserve dimensions, alpha, and image bytes.
+  Do not run conversion or resizing commands, create temporary JPEGs, or
+  rebuild the payload through a series of shell tool outputs. Base64 is
+  transport encoding. Any downstream reference sizing is handled by UniCanvas.
+- The host-path error mentioning `12 MiB` can also mean the host cannot
+  find or access that path. Check the path's location and the original file
+  size before deciding which applies. After a host-path failure, use the
+  original client file via `data_url` if available. If the client cannot
+  transmit the original or the server rejects it due to a confirmed limit,
+  explain the blocker and ask the user to use the matching native file
+  picker or provide a compatible file. Resize, crop, recompress, or change
+  format only at the user's explicit request.
+
 ## Files and documents
 
 - `import` accepts an existing `path` on the ComfyUI host or
   `name` + base64 `data_url` for PNG, JPEG, WebP, or PSD, up to 12 MiB
-  of image data. Use a data URL for a client-local file on a separate
-  machine. Use `panorama:true` for a base equirectangular image.
+  of image data. Use `panorama:true` for a base equirectangular image.
   Check the returned `layers`. PSD import loads supported raster layers,
   expands groups, and can skip unsupported masks, adjustment layers,
   clipping, and effects.

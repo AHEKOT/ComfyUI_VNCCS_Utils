@@ -59,22 +59,36 @@ completion, cancellation, or a confirmed error.
   change or an Inference Scale rule below applies. Setting the prompt,
   bbox, mask, or references to fulfill the requested image does not
   authorize changing steps, sampler, CFG, seed, LoRAs, or other defaults.
-- **Inference Scale** (`settings.inference_scale`) defaults to `1.0`
-  for most models. Preserve the editor's configured scale for those
-  models. For **Qwen Image 2.1** (`qwen_image21`, including Turbo),
-  the default is `2.5`. Before the first attempt for an image, if the
-  current scale is below `2.5`, set it to `2.5` and tell the user.
-  Keep values at or above `2.5` as configured. If a linked config owns
-  the scale, use its reported settings and tell the user if the required
-  adjustment cannot be made through MCP.
+- **Inference Scale.** Interpret requested values in the units shown by
+  the active editor. The standalone slider uses megapixels (MP,
+  `1.0`–`4.0`). MCP stores `settings.inference_scale` as a linear factor.
+  For a standalone value in MP, send its square root to
+  `settings(update)` and convert the readback to MP by squaring and
+  rounding to one decimal. For **2.5 MP**, send `1.5811388300841898`.
+  Follow the editor's legacy conversion for `1.3 MP` (`sqrt(1344/1024)`).
+  In the graph node the numeric scale input already uses the MCP factor.
+- The default is `1.0` in the editor's units for most models. Preserve
+  the configured value when the user leaves it open. For **Qwen Image
+  2.1** (`qwen_image21`, including Turbo), the default target is
+  **2.5 MP in standalone** and **2.5 in the graph node's scale field**.
+  Before the first attempt, raise a lower value to the default target
+  and tell the user. Apply an explicit user-specified target in the
+  editor's units, including when the current value is higher. Check
+  the value returned by `settings(update)` or `settings(get)` before
+  starting `generation`. Report the effective value in the editor's
+  units. If normalization produces a different value, correct the
+  setting or report the mismatch before proceeding. If a linked config
+  owns the scale, use its reported settings and report any required
+  adjustment that MCP cannot make.
 - **Out of memory (OOM).** If generation fails with a confirmed OOM,
-  you may retry at an Inference Scale that is exactly `0.5` lower than
-  the failed attempt. Use one decrement per retry and stay within the
-  supported range. Keep the same model, bbox, prompt, references, and
-  other parameters. Use the reduced scale for this retry sequence,
-  including Qwen Image 2.1. Report the reduction and final scale.
-  Stop this recovery path if a half-step would be outside the supported
-  range or the failure is unrelated to memory.
+  you may retry at a value exactly `0.5` lower in the editor's units.
+  In standalone, subtract `0.5 MP` from the failed attempt's effective
+  MP value, then convert to the MCP factor. Keep the same model, bbox,
+  prompt, references, and other parameters. Use the reduced value for
+  this retry sequence, including Qwen Image 2.1. Report the reduction
+  and final value in the editor's units. Stop this recovery path if
+  the next half-step is outside the supported range or the failure
+  is unrelated to memory.
 - `settings(update, settings={…})` patches supported fields. Common
   keys include `positive`, `negative` when used by the model, `steps`,
   `cfg`, `denoise` (0–1), `seed` with `seed_mode: fixed` for
@@ -89,22 +103,28 @@ completion, cancellation, or a confirmed error.
 
 - For **text-to-image**, put the bbox over an empty area and choose a
   compatible selected model. For **image-to-image**, cover the visible source
-  pixels with the bbox. For **inpainting**, create a visible mask over
-  the intended region with native paint or SAM `to_mask`. Check it with
-  `preview(mask)` and describe what should appear there. Check other
-  visible masks for unwanted coverage within the bbox and preserve
-  their existing pixels. For **outpainting**, put both part of the source
+  pixels with the bbox. For **inpainting**, prepare a visible, fully
+  opaque [generation mask](editor.md#generation-masks) with native paint
+  or SAM `to_mask`. Include the new object's entire intended footprint
+  and give it room within the generation bbox. Verify opacity and
+  coverage with `preview(target=mask)` before calling `generation(start)`.
+  Describe what should appear inside the mask and preserve unrelated
+  masks and layers. For **outpainting**, put both part of the source
   and the transparent extension area inside the bbox. UniCanvas derives
   the draw mode from the bbox contents and pose. The actual mask
   distinguishes a local edit inside a fully covered bbox from a full
   image edit. For panoramas, use the camera to frame the generation.
-  Keep unrelated layers in place.
+  Keep unrelated layers in place. For an object that does not need close
+  integration with the scene, consider [generating it on its own layer](#generate-a-separate-object).
 - Use `edit_references(get)` for Edit-model inputs. Check `supported`,
   `limit`, `use_layers_as_reference`, and `slots`. `set` replaces
   the list. `append` adds to it. `remove(index)` removes a slot,
   `move(index,to_index)` reorders it, and `clear` empties it. Each
-  additional input can be an existing raster `layer_id`, a path on the
-  host, or `name` + `data_url`.
+  additional input can be an existing raster `layer_id`, a file accessible
+  by `path` on the ComfyUI host, or the original client-local file as
+  `name` + `data_url`. Follow [Source file transfer](editor.md#source-file-transfer).
+  Use an existing `layer_id` when the supplied reference is already a layer.
+  Use `edit_references` directly for a file supplied only as a reference.
 - When **Use Layers as Reference** is enabled
   (`use_layers_as_reference:true`), the current canvas content in the
   generation area is already supplied as the first reference in the
@@ -121,10 +141,33 @@ completion, cancellation, or a confirmed error.
   `use_uploaded_references:true` to `generation(start)` when the user
   wants the MCP reference list used for that run.
 
+### Review references between Edit passes
+
+- Before every new Edit generation, call `edit_references(get)` and check
+  each slot against the current request and the visible canvas in the bbox.
+  Preview any slot whose contents are uncertain. Keep references that still
+  serve a purpose, such as a separate character sheet or style reference.
+- When an accepted result supersedes a sketch or earlier version, remove its
+  obsolete reference slot with `edit_references(remove, index=…)`. Do this
+  when verifying the accepted result, or during preparation if the stale
+  slot is first noticed before the next run. For example, after accepting a
+  generated Christmas tree made from a schematic tree, remove the schematic
+  tree from the extra uploads. With **Use Layers** enabled, the new visible
+  tree in the working image is already part of the built-in canvas reference
+  (reference 1 in the standard Edit path). Leave the new tree out of the extra
+  uploads unless the user explicitly wants it as a separate reference.
+- Remove only positively identified, superseded slots. Keep an earlier
+  version when the user wants it for this edit. Use targeted `remove` calls and
+  keep unrelated references and canvas layers intact. After removals, read
+  `edit_references(get)` again and use the current `slots[].prompt_name` in the
+  prompt. Slot indices and prompt labels can shift, especially for Qwen
+  Image 2.1 masked inpaint, which orders the built-in canvas after uploads.
+
 ## Start a job and deliver the result
 
 1. Resolve a blocking draft only if the user's request authorizes doing
-   so. Call `generation(start)` with the latest revision and keep its
+   so. For an Edit model, finish the reference review before starting.
+   Call `generation(start)` with the latest revision and keep its
    `job_id`. If submission is ambiguous, inspect status before attempting
    another start.
 2. Call `generation(status, job_id)` until `running:false` and check
@@ -139,8 +182,53 @@ completion, cancellation, or a confirmed error.
    Keep the candidates staged when the user asks to see options or
    retains the choice. Accept a verified candidate when the user wants
    the finished result placed, delegates the choice, and has no
-   unrelated candidates that would be lost. Verify the result on the
-   canvas. Use `document(save)` or `export` when needed.
+   unrelated candidates that would be lost. For a masked result, apply the
+   fit check below before acceptance. Verify the result on the canvas.
+   Use `document(save)` or `export` when needed.
+
+### Check fit before accepting a masked result
+
+1. After each masked generation, compare `preview(target=staging)` with
+   the mask and the requested composition. The intended object should fit
+   completely. Check for output past the boundary, a silhouette that
+   collides with the boundary, and parts already clipped in staging. An
+   inpaint result with zero pixels outside the mask can still have a
+   clipped head, foot, or other part.
+2. If no candidate fits, leave the failed candidates unaccepted. Check the
+   mask's size and placement against the whole expected object. If the
+   available space looks adequate, start another generation using the
+   same mask. If the mask is too small, enlarge it before retrying.
+3. After **two or three consecutive generations** with no fitting candidate
+   on the same mask, enlarge it before the next attempt even if its
+   previous dimensions looked adequate. Expand the actual painted mask
+   where the object needs room and verify it again at full opacity. Use a
+   larger square or circle when the final contour is unknown. Expand the
+   bbox as needed so it contains the enlarged mask. If staging blocks that
+   change, discard only the failed candidates from this edit and preserve
+   unrelated candidates. If the mask cannot be enlarged within the requested
+   edit area, report the conflict before expanding into other content.
+
+### Generate a separate object
+
+Use this route when the object can be placed as an independent foreground
+layer. A close match to scene lighting, contact shadows, or occlusion may
+call for inpainting in the scene instead.
+
+1. Record the destination on the original image in world coordinates.
+   Use `view(bbox)` to place the generation area over empty canvas space
+   with room for the full silhouette. Verify the area with `preview(target=bbox)`.
+2. Use native `generation` with a compatible model. If it supports
+   transparent output, ask for an isolated object on a transparent
+   background. Otherwise, use a plain background that separates cleanly
+   from the object. Preview the candidate and accept a complete object as
+   its own raster layer.
+3. If the accepted layer still has a background, use SAM on **that layer**
+   only. Place foreground and, if needed, background points with `sam(points)`.
+   Run `sam(segment)`, check `preview(target=sam)`, then use `sam(apply)` to
+   keep the object and remove its background. Verify its transparency.
+4. Use `layer(move)` with the accepted `layer_id` and a world-pixel
+   `dx/dy` to place the cutout over the original image. Check the composite
+   at the destination and keep the object on its separate layer.
 
 ## AI operations on layers
 
@@ -189,6 +277,7 @@ completion, cancellation, or a confirmed error.
   degrees, with a joint name from inspection.
 - `pose(character, reference=…)` accepts `{layer_id}` for an existing
   raster or a PNG/JPEG/WebP from a host `path` or `name` + `data_url`.
+  For a local attachment, follow [Source file transfer](editor.md#source-file-transfer).
   Omitting `reference` clears the character binding. Use
   `pose(undo | redo)` for pose history, `save` to commit, and
   `cancel` to close and discard the edit. Keep the live pose layer
