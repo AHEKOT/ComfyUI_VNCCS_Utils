@@ -5,6 +5,7 @@ import hmac
 import json
 import secrets
 from pathlib import Path
+from time import monotonic
 from uuid import uuid4
 
 from aiohttp import WSMsgType, web
@@ -16,7 +17,43 @@ from ..nodes.shared.user_config import get_vnccs_user_config_path, write_private
 _ROOT = "/vnccs/unicanvas/mcp"
 _MAX_BYTES = 20 * 1024 * 1024
 _TIMEOUT = 90
+_MAX_BROWSERS = 64
+_HTTP_LEASE = 45
 _NO_STORE = {"Cache-Control": "no-store"}
+
+
+class _BrowserConnection:
+    def __init__(self, socket=None):
+        self.socket = socket
+        self.pending = {}
+        self.outbox = {}
+        self.sessions = []
+        self.last_poll = monotonic()
+
+    def receive(self, reply):
+        if not isinstance(reply, dict) or not isinstance(reply.get("id"), str):
+            return
+        future = self.pending.get(reply["id"])
+        if future and not future.done() and ("result" in reply or "error" in reply):
+            future.set_result(reply)
+
+
+def _session_snapshot(items):
+    if not isinstance(items, list) or len(items) > 128:
+        raise web.HTTPBadRequest(text="Invalid UniCanvas editor list.")
+    result = []
+    for item in items:
+        if (not isinstance(item, dict) or not isinstance(item.get("id"), str)
+                or not item["id"].isascii() or not item["id"].isdigit() or len(item["id"]) > 16
+                or item.get("mode") not in ("standalone", "node") or type(item.get("ready")) is not bool):
+            raise web.HTTPBadRequest(text="Invalid UniCanvas editor.")
+        for key in ("canvas_id", "node_id"):
+            value = item.get(key)
+            if value is not None and type(value) is not int and (not isinstance(value, str) or len(value) > 128):
+                raise web.HTTPBadRequest(text="Invalid UniCanvas editor metadata.")
+        result.append({key: item.get(key) for key in ("id", "mode", "ready", "canvas_id", "node_id")}
+                      | {"foreground": item.get("foreground") is True})
+    return result
 
 
 def _settings_path():
@@ -82,27 +119,47 @@ def register_routes(routes):
         if not hmac.compare_digest(header.encode(), f"Bearer {token}".encode()):
             raise web.HTTPUnauthorized(text="Incorrect UniCanvas MCP token.")
 
+    def disconnect(browser_id):
+        browser = browsers.pop(browser_id, None)
+        if browser:
+            browser.outbox.clear()
+            for future in browser.pending.values():
+                if not future.done():
+                    future.set_exception(ConnectionError("Editor disconnected."))
+
+    def expire_http_connections():
+        cutoff = monotonic() - _HTTP_LEASE
+        for browser_id, browser in list(browsers.items()):
+            if browser.socket is None and browser.last_poll < cutoff:
+                disconnect(browser_id)
+
     async def call(browser, message, timeout=_TIMEOUT):
-        socket, pending = browser
-        if len(pending) >= 32:
+        if len(browser.pending) >= 32:
             raise web.HTTPServiceUnavailable(text="The UniCanvas editor has too many pending requests.")
         request_id = uuid4().hex
-        future = pending[request_id] = asyncio.get_running_loop().create_future()
+        future = browser.pending[request_id] = asyncio.get_running_loop().create_future()
         try:
-            await socket.send_json({"id": request_id, **message})
+            command = {"id": request_id, **message}
+            if browser.socket is None:
+                browser.outbox[request_id] = command
+            else:
+                await browser.socket.send_json(command)
             return await asyncio.wait_for(future, timeout)
         except TimeoutError as exc:
             raise web.HTTPGatewayTimeout(text="Editor response timed out. Inspect the session before retrying a write.") from exc
         except ConnectionError as exc:
             raise web.HTTPGone(text="The UniCanvas editor disconnected.") from exc
         finally:
-            pending.pop(request_id, None)
+            browser.pending.pop(request_id, None)
+            browser.outbox.pop(request_id, None)
             if not future.done():
                 future.cancel()
+            elif not future.cancelled():
+                future.exception()
 
     @routes.get(f"{_ROOT}/enabled")
     async def enabled(request):
-        return web.json_response({"enabled": bool(current_token())}, headers=_NO_STORE)
+        return web.json_response({"enabled": bool(current_token()), "http_editor": True}, headers=_NO_STORE)
 
     def settings_summary(request):
         if settings_error:
@@ -150,7 +207,10 @@ def register_routes(routes):
                 raise web.HTTPInternalServerError(text="Could not save the UniCanvas MCP settings.", headers=_NO_STORE) from exc
             active, stored_token = enabled_value, next_token
             if not active:
-                await asyncio.gather(*(socket.close(code=1008, message=b"MCP disabled") for socket, _ in list(browsers.values())),
+                sockets = [browser.socket for browser in browsers.values() if browser.socket is not None]
+                for browser_id in list(browsers):
+                    disconnect(browser_id)
+                await asyncio.gather(*(socket.close(code=1008, message=b"MCP disabled") for socket in sockets),
                                      return_exceptions=True)
             return web.json_response(settings_summary(request), headers=_NO_STORE)
 
@@ -159,45 +219,91 @@ def register_routes(routes):
         require_browser(request)
         if not current_token():
             raise web.HTTPForbidden(text="The MCP server is disabled.")
-        if len(browsers) >= 16:
+        expire_http_connections()
+        if len(browsers) >= _MAX_BROWSERS:
             raise web.HTTPServiceUnavailable(text="Too many connected browser tabs.")
         socket = web.WebSocketResponse(heartbeat=20, max_msg_size=_MAX_BYTES)
         await socket.prepare(request)
-        if not current_token():
-            await socket.close(code=1008, message=b"MCP disabled")
+        if not current_token() or len(browsers) >= _MAX_BROWSERS:
+            await socket.close(code=1008, message=b"MCP unavailable")
             return socket
         browser_id = uuid4().hex
-        pending = {}
-        browsers[browser_id] = (socket, pending)
+        browser = browsers[browser_id] = _BrowserConnection(socket)
         try:
             async for message in socket:
                 if message.type != WSMsgType.TEXT:
                     continue
                 try:
                     data = json.loads(message.data)
-                    future = pending.get(data["id"])
-                    if future and not future.done():
-                        future.set_result(data)
-                except (ValueError, KeyError, TypeError):
+                except ValueError:
                     continue
+                if isinstance(data, dict) and data.get("type") == "ping":
+                    await socket.send_json({"type": "pong"})
+                else:
+                    browser.receive(data)
         finally:
-            browsers.pop(browser_id, None)
-            for future in pending.values():
-                if not future.done():
-                    future.set_exception(ConnectionError("Editor disconnected."))
+            disconnect(browser_id)
         return socket
 
+    @routes.post(f"{_ROOT}/editor/http")
+    async def http_editor(request):
+        require_browser(request)
+        if not current_token():
+            raise web.HTTPForbidden(text="The MCP server is disabled.")
+        bounded = await limit_request_body(request, _MAX_BYTES)
+        if bounded is None:
+            raise web.HTTPRequestEntityTooLarge(max_size=_MAX_BYTES, actual_size=_MAX_BYTES + 1)
+        try:
+            data = await bounded.json()
+        except (ValueError, TypeError) as exc:
+            raise web.HTTPBadRequest(text="Expected an editor message.") from exc
+        if not current_token():
+            raise web.HTTPForbidden(text="The MCP server is disabled.")
+        if not isinstance(data, dict) or data.get("action") not in ("poll", "reply", "close"):
+            raise web.HTTPBadRequest(text="Expected an editor action.")
+        action = data["action"]
+        snapshot = _session_snapshot(data.get("sessions")) if action == "poll" else None
+        expire_http_connections()
+        browser_id = data.get("browser_id")
+        if action == "poll" and browser_id is None:
+            if len(browsers) >= _MAX_BROWSERS:
+                raise web.HTTPServiceUnavailable(text="Too many connected browser tabs.")
+            browser_id = uuid4().hex
+            browsers[browser_id] = _BrowserConnection()
+        browser = browsers.get(browser_id) if isinstance(browser_id, str) else None
+        if browser is None or browser.socket is not None:
+            raise web.HTTPGone(text="The editor session disconnected.")
+        if action == "close":
+            disconnect(browser_id)
+            return web.Response(status=204, headers=_NO_STORE)
+        if action == "reply":
+            browser.receive(data.get("reply"))
+            return web.Response(status=204, headers=_NO_STORE)
+        browser.last_poll = monotonic()
+        browser.sessions = snapshot
+        queued_id = next(iter(browser.outbox), None)
+        return web.json_response({"browser_id": browser_id, "command": browser.outbox.pop(queued_id, None)},
+                                 headers=_NO_STORE)
+
     async def connected_sessions():
+        expire_http_connections()
         active = list(browsers.items())
         if not active:
             return {"sessions": []}
-        replies = await asyncio.gather(*(call(browser, {"tool": "sessions"}, 3) for _, browser in active),
+
+        async def discover(browser):
+            if browser.socket is None:
+                return {"result": {"sessions": browser.sessions}}
+            return await call(browser, {"tool": "sessions"}, 3)
+
+        replies = await asyncio.gather(*(discover(browser) for _, browser in active),
                                        return_exceptions=True)
         result = []
-        for (browser_id, _), reply in zip(active, replies):
-            if isinstance(reply, dict):
+        for (browser_id, browser), reply in zip(active, replies):
+            if browsers.get(browser_id) is browser and isinstance(reply, dict):
                 for item in reply.get("result", {}).get("sessions", []):
                     result.append({**item, "session_id": f"{browser_id}/{item['id']}"})
+        result.sort(key=lambda item: (item.get("ready") is True, item.get("foreground") is True), reverse=True)
         return {"sessions": result}
 
     @routes.get(f"{_ROOT}/sessions")
@@ -206,6 +312,7 @@ def register_routes(routes):
         return web.json_response(await connected_sessions(), headers=_NO_STORE)
 
     async def editor_command(browser_id, session, tool, arguments):
+        expire_http_connections()
         browser = browsers.get(browser_id)
         if not browser:
             raise web.HTTPGone(text="The editor session disconnected. List sessions again.")
