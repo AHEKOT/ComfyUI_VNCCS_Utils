@@ -78,7 +78,7 @@ assets through the bundled SparkJS viewport.
 
 **VNCCS UniCanvas** is an integrated infinite-canvas image generation and editing workspace inside ComfyUI. It is designed for freeform creative work: generate anywhere, edit any region, build results across layers, and keep refining without being locked to a single fixed image boundary.
 
-See the [UniCanvas MCP guide](docs/UNICANVAS_MCP.md) to connect an agent and use it to edit the canvas, run generations, and manage models.
+See the [UniCanvas MCP guide](docs/UNICANVAS_MCP.md) to connect an agent and the [UniCanvas MCP skill](skills/unicanvas-mcp/SKILL.md) for tool selection, canvas editing, generation, and model management.
 
 ### Key Features
 
