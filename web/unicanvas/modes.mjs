@@ -7,7 +7,7 @@
  */
 
 import { app } from "../../../scripts/app.js";
-import { STANDALONE_STYLES } from "./standalone_theme.mjs?v=1796576669385";
+import { STANDALONE_STYLES } from "./standalone_theme.mjs?v=1796972125619";
 
 export const UNICANVAS_STANDALONE_STORAGE_KEY = "vnccs-unicanvas-standalone";
 

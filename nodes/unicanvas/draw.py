@@ -9,6 +9,7 @@ knows individual families; see ``models/base.py`` for the extension points.
 from __future__ import annotations
 
 import threading
+from contextlib import contextmanager
 from typing import Any
 
 from PIL import Image
@@ -65,27 +66,34 @@ def interrupt_draw(draw_id: str) -> bool:
         return True
 
 
-def _run_unicanvas_draw(payload: dict[str, Any]) -> dict[str, Any]:
+@contextmanager
+def draw_model_operation(draw_id: str):
     global _ACTIVE_DRAW_ID
     with _COMFY_MODEL_OP_LOCK:
         with _DRAW_OWNER_LOCK:
-            if consume_draw_cancellation(str(payload.get("debug_id") or "")):
+            if consume_draw_cancellation(draw_id):
                 exceptions = interrupt_types()
                 raise (exceptions[0] if exceptions else DrawCancelled)("Generation stopped")
             set_interrupt(False)
-            _ACTIVE_DRAW_ID = str(payload.get("debug_id") or "")
+            _ACTIVE_DRAW_ID = draw_id
         try:
-            settings = payload.get("settings") if isinstance(payload.get("settings"), dict) else {}
-            if "debug_mode" in settings:
-                set_unicanvas_debug(settings.get("debug_mode"))
-            request = DrawRequest.from_payload(payload)
-            with _DRAW_OWNER_LOCK:
-                _ACTIVE_DRAW_ID = request.draw_id
-            request.module.validate_request(request)
-            return _create_draw_pipeline(request).run()
+            yield
         finally:
             try:
                 _release_generation_state()
             finally:
                 with _DRAW_OWNER_LOCK:
                     _ACTIVE_DRAW_ID = None
+
+
+def _run_unicanvas_draw(payload: dict[str, Any]) -> dict[str, Any]:
+    global _ACTIVE_DRAW_ID
+    with draw_model_operation(str(payload.get("debug_id") or "")):
+        settings = payload.get("settings") if isinstance(payload.get("settings"), dict) else {}
+        if "debug_mode" in settings:
+            set_unicanvas_debug(settings.get("debug_mode"))
+        request = DrawRequest.from_payload(payload)
+        with _DRAW_OWNER_LOCK:
+            _ACTIVE_DRAW_ID = request.draw_id
+        request.module.validate_request(request)
+        return _create_draw_pipeline(request).run()

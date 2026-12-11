@@ -29,6 +29,7 @@
 import { clamp } from "./input_tools.mjs";
 import { installCustomSelects } from "../shared/custom_select.mjs?v=20261104-scaled-menu";
 import { REMOVE_BG_DEFAULT_PROMPT, removeBgEditSettings, resolveRemoveBgSelection } from "./remove_bg.mjs";
+import { openDecompositionDialog } from "./decompose.mjs?v=1796972125619";
 import { autoNameLayers } from "./naming.mjs";
 
 // Small inline stroke icons (14px in the menu): UI_ICONS lives inside
@@ -55,6 +56,7 @@ export const LAYER_MENU_ITEMS = Object.freeze([
   { id: "save-image", label: "Save image", group: "Content", icon: MENU_ICONS.image },
   { id: "remove-bg", label: "Remove background", group: "Enhance", icon: MENU_ICONS.person },
   { id: "remove-bg-prompt", label: "Remove background (prompt)...", group: "Enhance", icon: MENU_ICONS.personSparkle, editOnly: true },
+  { id: "decompose", label: "Decompose into Layers…", group: "Enhance", icon: MENU_ICONS.image, rasterOnly: true },
   { id: "color-match", label: "Color match to below", group: "Enhance", icon: MENU_ICONS.droplet },
   { id: "auto-name", label: "Auto-name", group: "Name", icon: MENU_ICONS.tag },
   { id: "edit-pose", label: "Edit pose", group: "Pose", icon: MENU_ICONS.pose, poseOnly: true },
@@ -198,11 +200,12 @@ function createPsdLayer(uc, entry) {
   return layer;
 }
 
-async function importPSDFile(uc, file) {
+export async function importPSDFile(uc, file, { expectedRevision } = {}) {
   if (!file) return;
   const revision = uc._importRevision = (uc._importRevision || 0) + 1;
   const documentRevision = uc._documentRevision;
-  const current = () => !uc._disposed && !uc.editingBlocked && revision === uc._importRevision && documentRevision === uc._documentRevision;
+  const current = () => !uc._disposed && !uc.editingBlocked && revision === uc._importRevision && documentRevision === uc._documentRevision
+    && (expectedRevision === undefined || expectedRevision === uc._mcpRevision);
   try {
     uc.setStatus("[VNCCS UniCanvas] Reading PSD...");
     const { readPsd } = await uc.loadAgPsd();
@@ -407,7 +410,7 @@ function openRemoveBgPromptPopover(uc, layer, point) {
   text.focus();
 }
 
-async function removeLayerBackground(uc, layer, extraPrompt = "") {
+export async function removeLayerBackground(uc, layer, extraPrompt = "") {
   const { method, editModel } = resolveRemoveBgSelection(uc.settings);
   if (method === "sam3") {
     if (layer.locked) {
@@ -592,6 +595,27 @@ function commitColorMatchPreview(uc, preview) {
   preview.commits += 1;
   uc.syncLightStateToWidget();
   uc.scheduleFullSync();
+}
+
+export async function applyLayerColorMatch(uc, layer, method, strength) {
+  if (!COLOR_MATCH_METHODS.includes(method)) throw new Error("Unknown color match method.");
+  const crop = layerEditCrop(uc, layer);
+  const reference = crop && buildColorMatchReference(uc, layer, crop);
+  if (!reference) throw new Error("Color match needs pixels on this layer and another visible layer.");
+  const targetBase = uc.cloneCanvasCrop(layer.canvas, crop);
+  const editState = uc.captureLayerEditState(layer);
+  const image = await uc.loadImage(await requestColorMatch(targetBase, reference, method));
+  if (!uc.isLayerEditStateCurrent(editState)) throw new Error("The layer changed while matching colors.");
+  const matched = uc.cloneCanvas(image);
+  const ctx = uc.getReadbackContext(matched);
+  const pixels = ctx.getImageData(0, 0, matched.width, matched.height);
+  for (let i = 3; i < pixels.data.length; i += 4) pixels.data[i] = 255;
+  ctx.putImageData(pixels, 0, 0);
+  const preview = { layer, crop, targetBase, editState, method, strength, matched: new Map([[method, matched]]),
+    gestureBefore: uc.createLayerPixelSnapshot(layer), commits: 0 };
+  composeColorMatch(uc, preview);
+  commitColorMatchPreview(uc, preview);
+  if (!preview.commits) throw new Error("Color match could not update the requested layer.");
 }
 
 function finishColorMatchGesture(uc, preview) {
@@ -796,6 +820,7 @@ function openLayerContextMenu(uc, layer, e) {
   let group = null;
   for (const item of LAYER_MENU_ITEMS) {
     if (item.poseOnly && layer.type !== "pose") continue;
+    if (item.rasterOnly && layer.type !== "raster") continue;
     // Only the Edit model backend reads a prompt.
     if (item.editOnly && resolveRemoveBgSelection(uc.settings).method !== "edit") continue;
     if (item.group !== group) {
@@ -834,6 +859,7 @@ function runLayerMenuAction(uc, layer, item, point = null) {
   if (item.id === "save-image") return saveLayerAsImage(uc, layer);
   if (item.id === "remove-bg") return removeLayerBackground(uc, layer);
   if (item.id === "remove-bg-prompt") return openRemoveBgPromptPopover(uc, layer, point);
+  if (item.id === "decompose") return openDecompositionDialog(uc, layer);
   if (item.id === "color-match") return openColorMatchPopover(uc, layer, point);
   if (item.id === "auto-name") return autoNameLayers(uc, [layer]);
   if (item.id === "rasterize") {

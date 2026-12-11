@@ -51,6 +51,7 @@ from .api.pose_unicanvas_caches import (
     _vnccs_register_capture_cache, _vnccs_register_pose_animation_cache,
     _vnccs_register_unicanvas_state_cache,
 )
+from .api.unicanvas_mcp import register_unicanvas_mcp
 
 # Register Pose Library API
 def _vnccs_register_pose_library():
@@ -96,6 +97,7 @@ _vnccs_register_pose_animation_cache()
 
 _vnccs_register_unicanvas_state_cache()
 register_unicanvas_routes()
+register_unicanvas_mcp()
 
 def _vnccs_register_sam3d_pose_import():
     try:

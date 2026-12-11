@@ -25,6 +25,7 @@ _QUEUED_DRAW_COMPOSITION_KEYS = (
     "bbox",
     "inference_size",
     "output_size",
+    "edit_reference_override",
 )
 
 

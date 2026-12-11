@@ -15,6 +15,7 @@ from .assets import _get_checkpoint_names, _get_unicanvas_assets
 from .color_match import _run_unicanvas_color_match
 from .constants import _MAX_UPLOAD_BYTES
 from .debug import debug_enabled, debug_event, set_unicanvas_debug
+from .decompose import model_action as decompose_model_action, run_decomposition
 from .describe_layers import _run_unicanvas_describe_layers
 from .draw import DrawCancelled, _run_unicanvas_draw, interrupt_draw
 from .enhance import _run_unicanvas_enhance_prompt, load_default_prompts
@@ -50,6 +51,76 @@ def _run_draw_cancellable(payload: dict[str, Any]) -> dict[str, Any]:
     except (DrawCancelled,) + interrupt_types():
         return {"cancelled": True}
 _UNICANVAS_LAYER_ROUTES_REGISTERED = False
+
+
+def _start_preset_download(preset_id: str, kind: str):
+    if kind == "turbo":
+        key, asset = _unicanvas_find_preset_asset(preset_id, "turbo")
+        _enqueue_preset_download(key, asset)
+        return {"status": "queued", "queued": [key]}
+    registry = _unicanvas_load_preset_registry()
+    for preset in registry.get("presets", []):
+        if not isinstance(preset, dict) or str(preset.get("id") or "") != preset_id:
+            continue
+        queued = []
+        for index, asset in enumerate(preset.get("assets") or []):
+            if isinstance(asset, dict):
+                key = f"{preset_id}:asset:{index}"
+                _enqueue_preset_download(key, asset)
+                queued.append(key)
+        return {"status": "queued", "queued": queued}
+    raise ValueError(f"Preset '{preset_id}' not found")
+
+
+def _qwen_turbo_status():
+    import folder_paths
+
+    status = dict(_QWEN21_TURBO_LORA_DOWNLOAD)
+    installed = bool(_get_full_path_agnostic(folder_paths, "loras", QWEN21_TURBO_LORA_NAME))
+    if installed and status.get("status") != "downloading":
+        status = {"status": "success", "progress": 1.0, "message": "Installed"}
+    return {"lora_name": QWEN21_TURBO_LORA_NAME, **status}
+
+
+def _start_qwen_turbo_download():
+    if _QWEN21_TURBO_LORA_DOWNLOAD.get("status") != "downloading":
+        _QWEN21_TURBO_LORA_DOWNLOAD.update({"status": "queued", "progress": 0.0, "message": "Queued"})
+
+        def download():
+            try:
+                resolve_qwen21_turbo_lora()
+            except Exception:
+                pass  # The download status carries the failure message.
+
+        threading.Thread(target=download, daemon=True).start()
+    return {"queued": True, "lora_name": QWEN21_TURBO_LORA_NAME}
+
+
+def run_mcp_model_action(args):
+    action = args["action"]
+    if action in {"decompose_assets", "install_decompose"}:
+        return decompose_model_action(args)
+    if action == "assets":
+        return _get_unicanvas_assets()
+    if action == "presets":
+        return _get_unicanvas_presets()
+    if action == "status":
+        return dict(_PRESET_DOWNLOAD_STATUS)
+    if action == "qwen_turbo_status":
+        return _qwen_turbo_status()
+    if action == "install_qwen_turbo":
+        return _start_qwen_turbo_download()
+    if action in {"dependencies", "install_dependencies"}:
+        if "generation_mode" not in args:
+            raise ValueError("generation_mode is required for dependency operations.")
+        keys = ("generation_mode", "preset_id", "clip_name", "vae_name", "model_loader", "model_name")
+        selection = {key: args[key] for key in keys if key in args}
+        if action == "dependencies":
+            return _get_unicanvas_dependencies(**selection)
+        return {"queued": _download_unicanvas_dependencies({**selection, "download_keys": args.get("download_keys", [])})}
+    if action == "install_preset" and "preset_id" in args:
+        return _start_preset_download(args["preset_id"], args.get("kind", "assets"))
+    raise ValueError("preset_id is required for preset installation.")
 
 
 def _payload_summary(payload: Any) -> dict[str, Any]:
@@ -157,27 +228,7 @@ def register_unicanvas_routes() -> None:
             payload = await request.json()
             preset_id = str(payload.get("preset_id") or "")
             kind = str(payload.get("kind") or "assets")
-            queued: list[str] = []
-            if kind == "turbo":
-                download_key, asset = _unicanvas_find_preset_asset(preset_id, "turbo")
-                _enqueue_preset_download(download_key, asset)
-                queued.append(download_key)
-            else:
-                registry = _unicanvas_load_preset_registry()
-                found = None
-                for preset in registry.get("presets", []):
-                    if isinstance(preset, dict) and str(preset.get("id") or "") == preset_id:
-                        found = preset
-                        break
-                if found is None:
-                    raise ValueError(f"Preset '{preset_id}' not found")
-                for index, asset in enumerate(found.get("assets") or []):
-                    if not isinstance(asset, dict):
-                        continue
-                    download_key = f"{preset_id}:asset:{index}"
-                    _enqueue_preset_download(download_key, asset)
-                    queued.append(download_key)
-            return web.json_response({"status": "queued", "queued": queued})
+            return web.json_response(_start_preset_download(preset_id, kind))
         except Exception as exc:
             return web.json_response({"error": str(exc)}, status=500)
 
@@ -201,6 +252,47 @@ def register_unicanvas_routes() -> None:
             traceback.print_exc()
             draw_id = str(payload.get("debug_id") or "unknown")
             _set_draw_progress(draw_id, "error", 1.0, 0, 0, str(exc))
+            return web.json_response({"error": str(exc)}, status=400 if isinstance(exc, ValueError) else 500)
+
+    @PromptServer.instance.routes.get("/vnccs/unicanvas/decompose/assets")
+    async def vnccs_unicanvas_decompose_assets(_request):
+        return web.json_response(decompose_model_action({"action": "decompose_assets"}))
+
+    @PromptServer.instance.routes.post("/vnccs/unicanvas/decompose/install")
+    async def vnccs_unicanvas_decompose_install(request):
+        request = await limit_request_body(request, 4096)
+        if request is None:
+            return web.json_response({"error": "Model selection is too large."}, status=413)
+        try:
+            payload = await request.json()
+            if not isinstance(payload, dict):
+                raise ValueError("Expected a model selection object.")
+            return web.json_response(decompose_model_action({**payload, "action": "install_decompose"}))
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
+    @PromptServer.instance.routes.post("/vnccs/unicanvas/decompose")
+    async def vnccs_unicanvas_decompose(request):
+        request = await limit_request_body(request, _MAX_UPLOAD_BYTES * 2 + 64 * 1024)
+        if request is None:
+            return web.json_response({"error": "Decomposition payload is too large."}, status=413)
+        draw_id = None
+        try:
+            payload = await request.json()
+            if not isinstance(payload, dict):
+                raise ValueError("Expected a decomposition request object.")
+            candidate = payload.get("debug_id")
+            if isinstance(candidate, str) and 0 < len(candidate) <= 256:
+                draw_id = candidate
+            async with _DRAW_LOCK:
+                return web.json_response(await asyncio.to_thread(run_decomposition, payload))
+        except (DrawCancelled,) + interrupt_types():
+            if draw_id:
+                _set_draw_progress(draw_id, "cancelled", 1.0, message="Decomposition stopped")
+            return web.json_response({"cancelled": True})
+        except Exception as exc:
+            if draw_id:
+                _set_draw_progress(draw_id, "error", 1.0, message=str(exc))
             return web.json_response({"error": str(exc)}, status=400 if isinstance(exc, ValueError) else 500)
 
     @PromptServer.instance.routes.post("/vnccs/unicanvas/interrupt")
@@ -361,28 +453,11 @@ def register_unicanvas_layer_routes() -> None:
 
     @PromptServer.instance.routes.get("/vnccs/unicanvas/qwen21_turbo")
     async def vnccs_unicanvas_qwen21_turbo_status(request):
-        import folder_paths
-
-        status = dict(_QWEN21_TURBO_LORA_DOWNLOAD)
-        installed = bool(_get_full_path_agnostic(folder_paths, "loras", QWEN21_TURBO_LORA_NAME))
-        if installed and status.get("status") != "downloading":
-            status = {"status": "success", "progress": 1.0, "message": "Installed"}
-        return web.json_response({"lora_name": QWEN21_TURBO_LORA_NAME, **status})
+        return web.json_response(_qwen_turbo_status())
 
     @PromptServer.instance.routes.post("/vnccs/unicanvas/qwen21_turbo")
     async def vnccs_unicanvas_qwen21_turbo_download(request):
-        if _QWEN21_TURBO_LORA_DOWNLOAD.get("status") == "downloading":
-            return web.json_response({"queued": True, "lora_name": QWEN21_TURBO_LORA_NAME})
-        _QWEN21_TURBO_LORA_DOWNLOAD.update({"status": "queued", "progress": 0.0, "message": "Queued"})
-
-        def _download_worker() -> None:
-            try:
-                resolve_qwen21_turbo_lora()
-            except Exception:
-                pass  # the status payload carries the failure message
-
-        threading.Thread(target=_download_worker, daemon=True).start()
-        return web.json_response({"queued": True, "lora_name": QWEN21_TURBO_LORA_NAME})
+        return web.json_response(_start_qwen_turbo_download())
 
     @PromptServer.instance.routes.post("/vnccs/unicanvas/color_match")
     async def vnccs_unicanvas_color_match(request):

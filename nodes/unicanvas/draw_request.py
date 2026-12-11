@@ -187,6 +187,11 @@ def _request_settings(payload: dict[str, Any], external: Any) -> dict[str, Any]:
         gen_settings["turbo_enabled"] = False
         gen_settings.pop("edit_reference_images", None)
         gen_settings.pop("edit_use_layers_as_reference", None)
+        override = payload.get("edit_reference_override")
+        if isinstance(override, dict) and isinstance(override.get("images"), list):
+            gen_settings["_external"] = {**external, "references": {}}
+            gen_settings["edit_reference_images"] = override["images"][:MAX_UPLOADED_REFERENCES]
+            gen_settings["edit_use_layers_as_reference"] = override.get("use_layers") is not False
     gen_settings = _normalize_gen_settings(gen_settings)
     # Widget-uploaded Edit model reference images (spec 9): the upload popover is
     # an alternative to the VNCSS Config reference inputs and occupies the same

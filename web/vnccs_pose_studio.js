@@ -12103,7 +12103,7 @@ class PoseStudioWidget {
         }
     }
 
-    async generatePoseFromPrompt(prompt, { signal } = {}) {
+    async generatePoseFromPrompt(prompt, { signal, assertTarget } = {}) {
         const viewer = this.viewer;
         if (!viewer?.isInitialized()) throw new Error("Pose Studio is still loading.");
         const request = this._promptPoseRequest = (this._promptPoseRequest || 0) + 1;
@@ -12123,6 +12123,7 @@ class PoseStudioWidget {
                 || this._switchingCharacter || this._animationCacheRestorePending || this._isSyncing) {
                 throw new Error("Pose Studio is busy restoring or synchronizing the scene.");
             }
+            assertTarget?.();
         };
         await this.waitForMorphIdle();
         assertCurrent();

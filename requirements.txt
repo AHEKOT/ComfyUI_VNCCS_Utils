@@ -20,3 +20,4 @@ roma
 tqdm
 color-matcher
 dynamicprompts>=0.31,<1
+mcp>=1.28,<2

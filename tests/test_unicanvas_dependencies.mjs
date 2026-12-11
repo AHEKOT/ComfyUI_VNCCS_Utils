@@ -70,7 +70,7 @@ test("the dialog lists and downloads all missing core parts while retaining manu
 });
 
 test("preset selection checks its dependencies after applying the selected preset", () => {
-  const method = source.slice(source.indexOf("  selectPreset(presetId) {"), source.indexOf("  isPresetTurboEnabled(preset) {"));
+  const method = source.slice(source.indexOf("  selectPreset("), source.indexOf("  isPresetTurboEnabled(preset) {"));
   const preset = { id:"qwen_image21" };
   const calls = [];
   const host = runInNewContext(`({ ${method} })`, { checkModelDependencies:(widget, selected) => {

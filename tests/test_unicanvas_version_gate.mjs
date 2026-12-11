@@ -74,7 +74,8 @@ test("standalone theme uses the entry version so cached CSS cannot hide new cont
 });
 
 test("deleting any layer records history so undo restores it", () => {
-  const del = entrySource.slice(entrySource.indexOf("  deleteLayer(id) {"), entrySource.indexOf("  deleteLayer(id) {") + 1200);
+  const start = entrySource.indexOf("  deleteLayer(");
+  const del = entrySource.slice(start, entrySource.indexOf("  duplicateActiveLayer()", start));
   assert.ok(/this\.recordHistoryBefore\(\);/.test(del),
     "deleteLayer must snapshot before removing the layer");
   assert.ok(!/type === "pose"[\s\S]{0,120}?recordHistoryBefore/.test(del),

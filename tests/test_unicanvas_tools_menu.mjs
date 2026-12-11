@@ -17,6 +17,7 @@ const MENU_LABELS = [
   "Save image",
   "Remove background",
   "Remove background (prompt)...",
+  "Decompose into Layers…",
   "Color match to below",
   "Auto-name",
   "Edit pose",
@@ -26,7 +27,7 @@ const MENU_LABELS = [
 const MENU_GROUPS = [
   "Layer", "Layer", "Layer",
   "Content", "Content",
-  "Enhance", "Enhance", "Enhance",
+  "Enhance", "Enhance", "Enhance", "Enhance",
   "Name",
   "Pose", "Pose",
 ];
@@ -65,11 +66,10 @@ test("brushHardness is a brush-engine setting with radial-gradient stamps", () =
   assert.match(inputTools, /addEventListener\("input"/, "the hardness slider must update continuously from input events");
 });
 
-test("layer context menu groups eleven labeled entries", () => {
+test("layer context menu groups labeled entries", () => {
   for (const label of MENU_LABELS) {
     assert.ok(layerTools.includes(`"${label}"`), `missing menu entry: ${label}`);
   }
-  assert.equal(LAYER_MENU_ITEMS.length, 11, "the shipped menu must define exactly eleven entries");
   assert.deepEqual(LAYER_MENU_ITEMS.map((item) => item.label), MENU_LABELS, "shipped menu labels must match the spec strings in order");
   assert.deepEqual(LAYER_MENU_ITEMS.map((item) => item.group), MENU_GROUPS, "every menu entry must carry its group label");
   assert.deepEqual(LAYER_MENU_ITEMS.filter((item) => item.poseOnly).map((item) => item.id),

@@ -49,8 +49,9 @@ export async function ensureCanvasDocument(widget) {
   return document;
 }
 
-async function leaveStaging(widget) {
+async function leaveStaging(widget, discardStaging) {
   if (!widget.stagingItems?.length) return true;
+  if (discardStaging !== undefined) return discardStaging === true;
   return widget.confirmInWidget("Discard unaccepted results?",
     "Unaccepted results are not saved. Switching canvases will discard them.", "Discard and continue");
 }
@@ -94,6 +95,7 @@ export async function applyCanvasDocument(widget, metadata) {
     if (widget._disposed || restoreRevision !== widget._stateLoadRevision) return false;
     if (!restored) throw new Error("Canvas restoration failed; the previous canvas is retained.");
     widget.canvasId = metadata.canvas_id;
+    if (widget._mcpRevision !== undefined) widget._mcpRevision++;
     widget._canvasPublishedStateId = metadata.state_id;
     widget.stateCacheRevision = Number.isInteger(cached.revision) ? cached.revision : -1;
     widget.stateUploadRevision = widget.outputUploadRevision = Math.max(Date.now(), widget.stateCacheRevision,
@@ -162,10 +164,10 @@ async function operation(widget, action) {
   finally { widget._canvasOperation = false; widget.syncInteractionLock?.(); }
 }
 
-export async function openCanvasDocument(widget, metadata) {
+export async function openCanvasDocument(widget, metadata, { discardStaging } = {}) {
   if (!available(widget) || (metadata.canvas_id === widget.canvasId && metadata.state_id === widget.getStateCacheId())) return false;
   const loadRevision = widget._stateLoadRevision;
-  if (!await leaveStaging(widget) || !available(widget) || loadRevision !== widget._stateLoadRevision) return false;
+  if (!await leaveStaging(widget, discardStaging) || !available(widget) || loadRevision !== widget._stateLoadRevision) return false;
   return operation(widget, async () => {
     widget.finishPoseEdit?.(true);
     if (!widget._stateRestoreFailed) await ensureCanvasDocument(widget);
@@ -186,12 +188,12 @@ async function createSavedCanvas(widget, name) {
   return document;
 }
 
-export async function createCanvasDocument(widget) {
+export async function createCanvasDocument(widget, options = {}) {
   if (!available(widget)) return false;
   const loadRevision = widget._stateLoadRevision;
-  const name = await widget.promptInWidget("New canvas", "Canvas name", "Untitled canvas");
+  const name = options.name ?? await widget.promptInWidget("New canvas", "Canvas name", "Untitled canvas");
   if (name === null || !available(widget) || loadRevision !== widget._stateLoadRevision
-      || !await leaveStaging(widget) || !available(widget) || loadRevision !== widget._stateLoadRevision) return false;
+      || !await leaveStaging(widget, options.discardStaging) || !available(widget) || loadRevision !== widget._stateLoadRevision) return false;
   return operation(widget, async () => {
     widget.finishPoseEdit?.(true);
     if (!widget._stateRestoreFailed) await ensureCanvasDocument(widget);
@@ -201,13 +203,13 @@ export async function createCanvasDocument(widget) {
   });
 }
 
-export async function deleteCanvasDocument(widget, metadata) {
+export async function deleteCanvasDocument(widget, metadata, { confirmed: decision, discardStaging } = {}) {
   if (!available(widget)) return false;
   const loadRevision = widget._stateLoadRevision;
-  const confirmed = await widget.confirmInWidget("Delete canvas?",
+  const confirmed = decision ?? await widget.confirmInWidget("Delete canvas?",
     "Remove this canvas from the manager? Saved workflow snapshots remain available.", "Delete canvas");
   if (!confirmed || !available(widget) || loadRevision !== widget._stateLoadRevision) return false;
-  if (metadata.canvas_id === widget.canvasId && (!await leaveStaging(widget) || !available(widget) || loadRevision !== widget._stateLoadRevision)) return false;
+  if (metadata.canvas_id === widget.canvasId && (!await leaveStaging(widget, discardStaging) || !available(widget) || loadRevision !== widget._stateLoadRevision)) return false;
   return operation(widget, async () => {
     if (metadata.canvas_id === widget.canvasId) widget.finishPoseEdit?.(true);
     const current = await ensureCanvasDocument(widget);
@@ -224,6 +226,10 @@ export async function deleteCanvasDocument(widget, metadata) {
     widget._canvasSessions?.delete(target.canvas_id);
     return true;
   });
+}
+
+export async function renameCanvasDocument(widget, metadata, name) {
+  return operation(widget, () => canvasRequest(`/${metadata.canvas_id}`, "PATCH", { name, expected_state_id: metadata.state_id }));
 }
 
 export async function openCanvasManager(widget) {
@@ -287,7 +293,7 @@ export async function openCanvasManager(widget) {
           const loadRevision = widget._stateLoadRevision;
           const name = await widget.promptInWidget("Rename canvas", "Canvas name", item.name);
           if (name === null || !available(widget) || loadRevision !== widget._stateLoadRevision) return;
-          await operation(widget, async () => canvasRequest(`/${item.canvas_id}`, "PATCH", { name, expected_state_id: item.state_id }));
+          await renameCanvasDocument(widget, item, name);
           if (widget._disposed || loadRevision !== widget._stateLoadRevision) return;
           await reload();
         });
