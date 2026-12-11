@@ -1,0 +1,199 @@
+// Production DOM widget and renderer. All inference and storage endpoints use local fixtures.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const { chromium } = createRequire(new URL("../e2e/package.json", import.meta.url))("playwright");
+const root = fileURLToPath(new URL("../../web/", import.meta.url));
+const output = resolve(process.argv[3] || "tests/e2e/evidence/flow");
+await mkdir(output, { recursive: true });
+const browser = await chromium.launch({ headless: true, args: ["--enable-unsafe-swiftshader"],
+    ...(process.argv[2] ? { executablePath: process.argv[2] } : {}) });
+const page = await browser.newPage({ viewport: { width: 1840, height: 1190 } });
+const errors = [], snapshots = new Map(), draws = [], splits = [];
+page.on("pageerror", e => { errors.push(String(e)); console.error(e); });
+page.on("console", m => { if (m.type() === "error") console.error(m.text()); });
+const html = `<!doctype html><style>
+body{background:#202024;margin:15px}#host{border:2px solid #555;transform-origin:top left}
+header{height:30px;color:white;background:#303036;padding-left:10px;line-height:30px}
+#mount{height:calc(100% - 30px);padding:0 10px 10px;box-sizing:border-box;display:flex}#mount>div{flex:1;min-width:0}
+</style><div id="host"><header>VNCCS Flow</header><div id="mount"></div></div>
+<script type="module">
+import "/web/vnccs_flow.js";
+import { app } from "/scripts/app.js";
+class Node {
+    constructor(){this.id=17;this.widgets=[{name:'flow_state',value:'{}'}];}
+    setSize(size){this.onResize(size);this.size=size;host.style.width=size[0]+'px';host.style.height=size[1]+'px'}
+    addDOMWidget(name,type,el){mount.append(el);const w={name,type,element:el};this.widgets.push(w);return w}
+}
+app.extensions.find(e=>e.name==="VNCCS.Flow").beforeRegisterNodeDef(Node,{name:"VNCCS_Flow"});
+window.node=new Node();node.onNodeCreated();window.studio=node.flowStudio;
+window.sample=(name)=>{
+ const c=document.createElement("canvas"); c.width=144;c.height=256;
+ const ctx=c.getContext("2d");
+ function rect(n,color,...args){if(!name||name===n||(name==="Fabric"&&n==="Jacket")||(name==="Fins"&&n.endsWith("fin"))){ctx.fillStyle=color;ctx.fillRect(...args)}}
+ rect("Head","#fbb477",48,12,48,48);rect("Jacket","#933d81",43,60,58,100);
+ rect("Left fin","#319888",16,60,25,80);rect("Right fin","#319888",103,60,25,80);
+ if(["Left fin","Right fin","Fabric"].includes(name)){
+    const crop=document.createElement("canvas"), fabric=name==="Fabric";
+    crop.width=fabric?58:112;crop.height=fabric?100:80;
+    crop.getContext("2d").drawImage(c,fabric?-43:-16,-60);
+    return crop.toDataURL();
+ }
+ return c.toDataURL();
+};
+</script>`;
+const profile = {cfg:1,steps:25,sampler_name:"euler",scheduler:"simple",target_size:1024};
+const responses = {
+    "flow/profiles": {qi2:{...profile,diffusion_model_name:"qi2",clip_name:"clip",vae_name:"vae"},
+        anima:{...profile,diffusion_model_name:"anima",clip_name:"clip",vae_name:"vae"},illustrious:{...profile,ckpt_name:"il"}},
+    "context_lists": {characters:["Aurelia"]}, "unicanvas/presets":{presets:[]},
+    "unicanvas/assets":{samplers:["euler"],schedulers:["simple"],diffusion_models:["qi2","anima"],checkpoints:["il"],text_encoders:["clip"],vae_models:["vae"]},
+    "character_styles":{groups:[{styles:[{id:"ink",label:"Ink",prompt:"ink illustration"},
+        ...Array.from({length:18},(_,i)=>({id:"s"+i,label:"Illustration "+i,prompt:"style "+i}))]}]},
+    "sam3d/process_image_to_pose_json":{pose_data:{canonical_keypoints_3d:[
+        [0,-.88,0],[.04,-.91,0],[-.04,-.91,0],[.09,-.88,0],[-.09,-.88,0],
+        [.2,-.64,0],[-.2,-.64,0],[.34,-.36,0],[-.34,-.36,0],[.11,0,0],[-.11,0,0],
+        [.12,.41,0],[-.12,.41,0],[.12,.84,0],[-.12,.84,0]]}},
+    "sam3d/render_mesh_overlay":{mesh:{}},
+    "unicanvas/decompose/assets":{assets:{model:[{variant:"int8_convrot",installed:true}],encoder:[{variant:"w4a8",installed:true}],vae:[{installed:true}]}},
+};
+let png, data, holdSplit;
+await page.route("**/*",async route=>{
+    const req=route.request(), path=new URL(req.url()).pathname, key=path.slice("/vnccs/".length);
+    if(path==="/")return route.fulfill({body:html,contentType:"text/html"});
+    const js=body=>route.fulfill({body,contentType:"text/javascript"});
+    if(path==="/scripts/app.js")return js("export const app={extensions:[],registerExtension(e){this.extensions.push(e)},graph:{_nodes:[]}}");
+    if(path==="/scripts/api.js")return js("export const api={apiURL:p=>p,fetchApi:(...a)=>fetch(...a),addEventListener(){},removeEventListener(){}}");
+    if(path.startsWith("/web/")){
+        const file=resolve(root,path.slice(5));
+        assert.ok(file.startsWith(root.endsWith(sep)?root:root+sep));
+        return js(await readFile(file));
+    }
+    if(path==="/view"||key==="get_cached_preview") return route.fulfill({body:png,contentType:"image/png"});
+    let json=responses[key]||{};
+    const input=req.headers()["content-type"]?.includes("application/json")?req.postDataJSON():{};
+    if(key==="unicanvas_state_upload"){
+        snapshots.set(input.state_id,input.state);
+        json={state_id:input.state_id,status:"ok"};
+    }else if(key.startsWith("unicanvas_state/"))json={state:snapshots.get(key.split("/")[1])};
+    else if(key==="unicanvas/draw"){draws.push(input);json={image:{filename:"sample.png",type:"temp"}}}
+    else if(key==="flow/plan"){
+        const parts=input.stage==="head"?["Portrait"]:input.stage==="body"?["Head","Jacket","Fins"]:
+            input.parent==="Fins"?["Left fin","Right fin"]:["Fabric"];
+        json={layers:[...parts.map(name=>({name,description:"Extract "+name,role:name==="Head"?"head":"part"})),
+            {name:"Background",description:"Empty backdrop",role:"background"}]};
+    }else if(key==="unicanvas/decompose"){
+        splits.push(input);
+        if (holdSplit && input.layers[0].name==="Left fin") {await holdSplit;return route.abort()}
+        json={layers:input.layers.map(spec=>({...spec,image:data[spec.name]||input.image}))};
+    }
+    return route.fulfill({json});
+});
+const frame=page.locator("#host");
+const click=name=>page.getByRole("button",{name,exact:true}).last().click({timeout:5000});
+const idle=async()=>{
+    await page.waitForFunction(()=>window.studio&&!studio.job&&!studio.workspace.inert,null,{timeout:25000});
+    assert.equal(await page.locator(".info.error").count(),0,await page.locator(".info").innerText());
+};
+async function capture(name,width=1440,height=960,scale=1){
+    await page.evaluate(([w,h,s])=>{node.setSize([w,h]);host.style.transform="scale("+s+")"},[width,height,scale]);
+    await page.waitForTimeout(160);
+    const metrics=await page.evaluate(()=>[".workspace","header","nav","main","#left","#right","#content","footer",".actions"].map(sel=>{
+        const el=studio.$(sel), b=el.getBoundingClientRect(), m=mount.getBoundingClientRect();
+        return {sel,width:Math.round(b.width),height:Math.round(b.height),inside:b.top>=m.top-1&&b.left>=m.left-1&&b.right<=m.right+1&&b.bottom<=m.bottom+1,overflow:el.scrollWidth-el.clientWidth,vertical:el.scrollHeight-el.clientHeight};
+    }));
+    assert.ok(metrics.every(m=>m.inside&&(m.sel===".actions"&&name==="empty"||m.width>0&&m.height>0)&&m.overflow<=1),JSON.stringify(metrics));
+    if(["creator","portrait","poses"].includes(name))assert.equal(metrics.find(m=>m.sel==="#content").vertical,0);
+    await frame.screenshot({path:resolve(output,name+".png")});
+    await writeFile(resolve(output,name+".geometry.json"),JSON.stringify({width,height,scale,metrics},null,2));
+    console.log(name,width,height,scale,metrics.slice(4,6));
+}
+try{
+    await page.goto("http://localhost/");
+    await idle();
+    data=await page.evaluate(()=>Object.fromEntries(["","Head","Jacket","Fins","Portrait","Fabric","Left fin","Right fin"].map(n=>[n,sample(n==="Portrait"?"Head":n)])));
+    png=Buffer.from(data[""].split(",")[1],"base64");
+    await capture("empty",1020,900,.8);
+    await click("Create");await click("Anima");await click("Ink");
+    await page.locator(".stylegrid").hover();
+    await page.mouse.wheel(0,230);
+    await page.waitForFunction(()=>studio.$(".stylegrid").scrollLeft>0);
+    await page.locator("textarea").fill("Test character");
+    await capture("creator");
+    await click("Create character");await idle();
+    assert.equal(draws[0].settings.generation_mode,"anima");
+    assert.match(draws[0].settings.positive,/ink illustration/);
+    await click("Illustrious");await click("Create character");await idle();
+    assert.equal(draws[1].settings.generation_mode,"sdxl");
+    assert.ok(!draws[0].pose_edit&&!draws[1].pose_edit);
+    const picker=page.waitForEvent("filechooser");
+    await click("Upload");
+    await (await picker).setFiles({name:"Upload.png",mimeType:"image/png",buffer:png});
+    await idle();
+    assert.equal(await page.locator(".avatar span").textContent(),"Upload.png");
+    await click("VNCCS");await page.locator("select").click();
+    await page.locator(".vnccs-custom-select-option").getByText("Aurelia",{exact:true}).click({timeout:3000});await idle();
+    await click("Prepare poses");await idle();await capture("poses");
+    await click("Generate a-pose");await idle();
+    await click("Portrait");await capture("portrait",1020,900);await click("Generate portrait");await idle();
+    assert.deepEqual(draws.slice(2).map(d=>[d.settings.generation_mode,!!d.pose_edit]),[["qwen_image21",true],["qwen_image21",true]]);
+    await click("Head layers");
+    for(const [index,label] of ["Body layers","Detail layers","View result"].entries()){
+        await click("Analyze layers");await idle();
+        assert.equal(splits.length,index);
+        if(index===1){await page.locator("textarea").first().fill("Edited alignment head");await capture("plan")}
+        await click("Confirm & generate");await idle();
+        if(index===2)await capture("after");
+        await click(label);
+    }
+    assert.equal(splits[1].layers[0].description,"Edited alignment head");
+    await click("Toggle Fins");
+    assert.equal(await page.locator(".composite img[hidden]").count(),2);
+    await click("Toggle Portrait");
+    assert.equal(await page.locator(".composite img[hidden]").count(),3);
+    await click("Toggle Portrait");
+    const raw=await page.evaluate(()=>node.widgets[0].value);
+    assert.ok(!raw.includes("base64"));
+    await page.evaluate(()=>node.onConfigure());await idle();
+    assert.equal(await page.locator(".composite img[hidden]").count(),2);
+    await capture("result",1550,1000,1.1);
+    await click("Zoom in");
+    assert.equal(await page.locator(".tools output").textContent(),"125%");
+    await click("Fit to view");
+    const stage=await page.locator("#stage").boundingBox();
+    await page.mouse.move(stage.x+100,stage.y+100);await page.mouse.down();
+    for(const delta of [22,44]){
+        await page.mouse.move(stage.x+100+delta,stage.y+100);
+        const dx=await page.evaluate(()=>new DOMMatrix(getComputedStyle(studio.view).transform).m41);
+        assert.ok(Math.abs(dx-delta/1.1)<1);
+    }
+    await page.mouse.up();
+    const download=page.waitForEvent("download",{timeout:7000});
+    await click("Save PSD");await idle();
+    const bytes=await readFile(await (await download).path());
+    const {layers,rgba}=await page.evaluate(async b=>{
+        const {readPsd}=await import("/web/vendor/ag-psd.bundle.mjs");
+        const psd=readPsd(Uint8Array.from(atob(b),c=>c.charCodeAt(0)).buffer);
+        const ctx=psd.canvas.getContext("2d");
+        const pixel=(x,y)=>ctx.getImageData(x*psd.width/144,y*psd.height/256,1,1).data;
+        return {layers:psd.children.flatMap(g=>g.children.map(l=>[l.name,l.hidden])),
+            rgba:[...pixel(72,35),...pixel(20,90)]};
+    },bytes.toString("base64"));
+    assert.deepEqual(layers,[["Right fin",true],["Left fin",true],["Fabric",false],["Portrait",false]]);
+    assert.deepEqual(rgba,[251,180,119,255,0,0,0,0]);
+    await click("Details");await click("Review prompts");
+    let unblock;
+    holdSplit=new Promise(resolve=>{unblock=resolve});
+    await click("Confirm & generate");
+    await page.waitForFunction(()=>studio.job?.label?.includes("Separating Fins"));
+    await click("Stop");
+    unblock();
+    await idle();
+    await click("Result");
+    assert.equal(await page.evaluate(()=>node.widgets[0].value),raw);
+    await page.evaluate(()=>node.onRemoved());
+    assert.deepEqual(errors,[]);
+}finally{await browser.close()}

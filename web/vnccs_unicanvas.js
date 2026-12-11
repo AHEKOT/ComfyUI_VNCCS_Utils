@@ -10188,3 +10188,5 @@ app.registerExtension({
     };
   },
 });
+
+export { UniCanvasWidget, enableUniCanvasGraphNavigationForwarding };

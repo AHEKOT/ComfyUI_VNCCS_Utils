@@ -446,3 +446,5 @@ export function openDecompositionDialog(uc, layer) {
   cancel.focus();
   void refresh();
 }
+
+export { request as decompositionRequest };

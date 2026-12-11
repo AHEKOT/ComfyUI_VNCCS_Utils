@@ -1,6 +1,7 @@
 from .nodes.vnccs_nodes import VNCCS_PositionControl, VNCCS_VisualPositionControl
 from .nodes.vnccs_bbox_extractor import VNCCS_BBox_Extractor
 from .nodes.pose_studio import VNCCS_PoseStudio
+from .nodes.flow import VNCCS_Flow
 from .nodes.pose_library_creator import VNCCS_PoseLibraryCreator
 from .nodes.unicanvas import VNCCS_UniCanvas, register_unicanvas_routes
 from .nodes.vncss_config import VNCCS_Config
@@ -9,6 +10,7 @@ from .nodes.factory3d import VNCCS_3DFactory
 from .nodes.factory3d.render import VNCCS_FactoryRender, VNCCS_FactoryMask
 
 NODE_CLASS_MAPPINGS = {
+    "VNCCS_Flow": VNCCS_Flow,
     "VNCCS_PositionControl": VNCCS_PositionControl,
     "VNCCS_VisualPositionControl": VNCCS_VisualPositionControl,
     "VNCCS_BBox_Extractor": VNCCS_BBox_Extractor,
@@ -23,6 +25,7 @@ NODE_CLASS_MAPPINGS = {
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
+    "VNCCS_Flow": "VNCCS Flow",
     "VNCCS_PositionControl": "VNCCS Position Control",
     "VNCCS_VisualPositionControl": "VNCCS Visual Camera Control",
     "VNCCS_BBox_Extractor": "VNCCS BBox Extractor",
@@ -98,6 +101,16 @@ _vnccs_register_pose_animation_cache()
 _vnccs_register_unicanvas_state_cache()
 register_unicanvas_routes()
 register_unicanvas_mcp()
+
+def _vnccs_register_flow():
+    try:
+        from server import PromptServer
+        from .api.flow_planning import register_routes
+        register_routes(PromptServer.instance.routes)
+    except Exception as exc:
+        print(f"[VNCCS] Failed to register Flow API: {exc}")
+
+_vnccs_register_flow()
 
 def _vnccs_register_sam3d_pose_import():
     try:

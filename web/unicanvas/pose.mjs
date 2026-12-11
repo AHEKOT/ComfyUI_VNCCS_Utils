@@ -451,6 +451,19 @@ export class UniCanvasPoseEditor {
         return list;
     }
 
+    static async characterImage(name) {
+        const query = `character=${encodeURIComponent(name)}`;
+        let res = await fetch(`/vnccs/get_cached_preview?${query}`);
+        if (!res.ok) res = await fetch(`/vnccs/get_character_pose_preview?${query}&index=0`);
+        if (!res.ok) throw new Error(`no preview image for ${name} (HTTP ${res.status})`);
+        const blob = await res.blob();
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result); reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(blob);
+        });
+    }
+
     async pickVnccsCharacter(name) {
         const token = this.token, layer = this.layer;
         const revision = this.characterRequestRevision = (this.characterRequestRevision || 0) + 1;
@@ -459,16 +472,7 @@ export class UniCanvasPoseEditor {
             && revision === this.characterRequestRevision && documentRevision === this.host._documentRevision
             && this.host.layers.includes(layer);
         try {
-            const query = `character=${encodeURIComponent(name)}`;
-            let res = await fetch(`/vnccs/get_cached_preview?${query}`);
-            if (!res.ok) res = await fetch(`/vnccs/get_character_pose_preview?${query}&index=0`);
-            if (!res.ok) throw new Error(`no preview image for ${name} (HTTP ${res.status})`);
-            const blob = await res.blob();
-            const dataURL = await new Promise((resolve, reject) => {
-                const reader = new FileReader();
-                reader.onload = () => resolve(reader.result); reader.onerror = () => reject(reader.error);
-                reader.readAsDataURL(blob);
-            });
+            const dataURL = await UniCanvasPoseEditor.characterImage(name);
             if (!current()) return;
             this.host.recordHistoryBefore();
             layer.pose.character = { source: "upload", name, vnccsCharacter: name, dataURL };
