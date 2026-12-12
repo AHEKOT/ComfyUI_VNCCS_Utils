@@ -1,19 +1,15 @@
-import { api } from "../../../scripts/api.js";
+import { creatorTools, attributes, resolutionControl, mountStyles } from "./creator.mjs";
 import { enableUniCanvasGraphNavigationForwarding } from "../vnccs_unicanvas.js";
 import { installCustomSelects } from "../shared/custom_select.mjs?v=20261104-scaled-menu";
-import { captureFrames } from "./pose.mjs";
+import { captureFrames, portraitFraming } from "./pose.mjs";
 import { assemble, fitImage, psdDocument } from "./layers.mjs";
 import { catalog, draw, modelOptions, modes, request, loadPixels, ming, newId, separate,
-    sizes, sourceImage, storePixels, uc } from "./runtime.mjs";
+    sizes, sourceImage, spriteCatalog, storePixels, uc } from "./runtime.mjs";
 import { layout, icon } from "./layout.mjs";
 
 const titles = ["Character", "A-pose", "Portrait", "Head", "Body", "Details", "Result"];
 const icons = ["user", "pose", "portrait", "head", "body", "detail", "layers"];
 const stages = ["source", "full", "portrait", "head", "body", "detail"];
-const posePrompts = [
-    "Match the frontal A-pose and framing of image1. Show the full character from head to toe including all accessories.",
-    "Match the head and shoulders framing of image1. Keep the entire head, hair and ornaments in frame.",
-];
 
 function element(tag, className = "", text = "") {
     const el = document.createElement(tag);
@@ -38,7 +34,7 @@ function button(label, fn, symbol, cls = "") {
 
 function initialState() {
     return { version: 1, page: 0, name: "", mode: "qi2", sourceMode: "VNCCS", profiles: {}, styles: {},
-        prompts: [...posePrompts], description: "", refs: {}, plans: {}, hidden: [] };
+        character: { sex: "female", age: 25 }, refs: {}, plans: {}, hidden: [] };
 }
 
 function parseState(raw) {
@@ -46,9 +42,12 @@ function parseState(raw) {
     if (!state || typeof state !== "object" || Array.isArray(state)) throw new Error("Invalid Flow state.");
     if (!Object.keys(state).length) return initialState();
     if (state.version !== 1 || !Number.isInteger(state.page) || !titles[state.page] ||
-        !Object.hasOwn(modes, state.mode) || !Array.isArray(state.hidden) || !Array.isArray(state.prompts) ||
+        !Object.hasOwn(modes, state.mode) || !Array.isArray(state.hidden) ||
         !["refs", "plans", "profiles", "styles"].every(k => state[k] && typeof state[k] === "object" && !Array.isArray(state[k])))
         throw new Error("Cannot restore this Flow state.");
+    state.character ||= { sex: "female", age: 25, additional_details: state.description || "" };
+    delete state.description;
+    delete state.prompts;
     return state;
 }
 
@@ -64,7 +63,9 @@ export class FlowStudio {
         this.view = this.$("#view");
         this.workspace = this.$(".workspace");
         this.selects = installCustomSelects(this.workspace, { theme: "unicanvas" });
-        this.galleryOffsets = {};
+        this.tags = {};
+        this.creatorTheme = element("style");
+        this.root.append(this.creatorTheme);
         enableUniCanvasGraphNavigationForwarding(this.workspace);
         this.workspace.addEventListener("keydown", event => event.stopPropagation());
         this.workspace.addEventListener("keyup", event => event.stopPropagation());
@@ -107,7 +108,11 @@ export class FlowStudio {
             update();
         };
         stage.onlostpointercapture = () => { drag = null; };
-        this.observer = new ResizeObserver(() => this.layoutComposite());
+        this.observer = new ResizeObserver(() => {
+            uc.updateMainUIScale.call(this);
+            this.layoutComposite();
+        });
+        this.observer.observe(this.container);
         this.observer.observe(this.view);
         this.fit();
     }
@@ -122,7 +127,9 @@ export class FlowStudio {
         try {
             const state = parseState(this.field.value);
             const media = {};
-            const data = await catalog(signal);
+            const [data, tools] = await Promise.all([catalog(signal), creatorTools(signal).catch(() => null)]);
+            const library = state.library;
+            const sprites = library ? await spriteCatalog(library.character, library.costume, signal).catch(() => null) : null;
             for (const [key, id] of Object.entries(state.refs)) {
                 if (!stages.includes(key) && key !== "frames" && !/^detail_\d+$/.test(key)) throw new Error("Invalid Flow stage.");
                 const item = await loadPixels(id, signal);
@@ -140,12 +147,17 @@ export class FlowStudio {
                 state.profiles[mode] = { ...data.profiles[mode], seed: 0, ...state.profiles[mode] };
             }
             this.data = data;
+            this.tools = tools;
+            this.creatorTheme.textContent = tools ? ".vnccs-creator-container{" + tools.SAKURA_THEME_CSS + "}" +
+                tools.SAKURA_CREATOR_CONTROL_CSS.replaceAll("vnccs-common-creator-", "vnccs-creator-") +
+                tools.SAKURA_INTERACTION_CSS + tools.STYLE_PICKER_CSS : "";
+            this.sprites = sprites;
             this.state = state;
             this.media = media;
             this.styles = {};
             this.review = false;
             if (!this.available(state.page)) throw new Error("Flow is missing a required stage.");
-            this.render();
+            this.render({ entering: true });
             this.workspace.inert = false;
         } catch (error) {
             if (signal.aborted) return;
@@ -229,6 +241,7 @@ export class FlowStudio {
             signal.throwIfAborted();
             this.sync();
             this.render();
+            if (job.notice) this.info(job.notice);
         } catch (error) {
             if (signal.aborted) return;
             this.render();
@@ -240,9 +253,12 @@ export class FlowStudio {
 
     dispose() {
         this._disposed = true;
+        this.creatorUI?.dispose();
+        this.wizard?.remove();
         this.loading?.abort();
         this.cancel();
         this.observer.disconnect();
+        this.releasePicker?.();
         this.selects.disconnect();
     }
 
@@ -284,11 +300,17 @@ export class FlowStudio {
         this.state.page = page;
         this.review = review;
         this.fit();
-        this.render();
+        this.render({ entering: true });
         this.sync();
     }
 
-    render() {
+    render({ entering = false } = {}) {
+        this.creatorUI?.dispose();
+        this.creatorUI = null;
+        this.wizard?.remove();
+        this.wizard = null;
+        this.releasePicker?.();
+        this.releasePicker = null;
         const s = this.state, p = s.page, m = this.media;
         this.$("main").inert = this.content.inert = this.$("nav").inert = false;
         this.$("nav").replaceChildren(...titles.map((name, i) => {
@@ -296,9 +318,6 @@ export class FlowStudio {
             b.disabled = !this.available(i);
             return b;
         }));
-        this.$(".avatar").hidden = !m.source;
-        this.$(".avatar span").textContent = s.name;
-        if (m.source) this.$("#avatar").src = m.source.image;
         const title = this.$("#title");
         title.textContent = ["Reference", "A-pose", "Portrait", "Portrait", "Full body", "Full body", "Composite"][p];
         title.insertAdjacentHTML("afterbegin", icon("eye"));
@@ -306,14 +325,24 @@ export class FlowStudio {
         this.content.replaceChildren();
         this.content.scrollTop = this.content.scrollLeft = 0;
         this.$("main").classList.toggle("final", p === 6);
+        this.$("main").classList.toggle("upload", p === 0 && s.sourceMode === "Upload");
         this.$("#empty").hidden = !!m.source;
         const preview = [m.source, m.full || m.frames?.[0], m.portrait || m.frames?.[1], m.portrait, m.full, m.full][p];
-        if (preview) this.view.append(image(preview.image));
+        const creatorPreview = preview && !p && s.sourceMode === "Create" && this.tools;
+        if (preview && !creatorPreview) this.view.append(image(preview.image));
         this.info(p >= 3 ? "Ming Image 0.2 Layer" : p ? "Pose Studio · Qwen Image 2.1" : "Character Creator");
-        if (!p) this.character();
-        else if (p <= 2) this.pose(p);
+        if (!p) {
+            this.character();
+            if (creatorPreview) {
+                const img = element("img");
+                img.draggable = false;
+                this.view.append(element("div", "vnccs-common-ui-preview-aura"), img);
+                this.creatorUI.presentPreview(img, this.$("#empty"), preview.image, s.name);
+            }
+        }
+        else if (p <= 2) this.pose(p, entering);
         else if (p === 6) this.result();
-        else this.layers(p);
+        else this.layers(p, entering);
     }
 
     select(label, entries, value, change) {
@@ -341,83 +370,136 @@ export class FlowStudio {
         const profile = this.state.profiles[mode], local = this.data.local;
         const key = mode === "illustrious" ? "ckpt_name" : "diffusion_model_name";
         const options = modelOptions(this.data, mode);
-        const row = element("div", "row");
         const set = (field, value) => { profile[field] = value; this.sync(); };
-        const model = this.select(modes[mode], options, profile[key], value => {
+        const creator = !!this.creatorUI;
+        const chooseModel = value => {
             set(key, value);
             if (mode === "qi2") {
                 const turbo = /qwen[-_]image[-_]2\.1[-_]turbo/i.test(value);
                 set("steps", turbo ? 8 : this.data.profiles.qi2.steps);
-                this.render();
             }
-        });
-        if (!options.has(profile[key])) model.querySelector("select").add(new Option("Unavailable · " + profile[key], profile[key], true, true));
-        row.append(model);
+            if (creator) this.generationFields(wrap);
+            else if (mode === "qi2") this.render();
+        };
+        if (!options.has(profile[key])) options.set(profile[key], "Unavailable · " + profile[key]);
+        if (creator) {
+            const ui = this.creatorUI;
+            const model = this.tools.createSakuraSelect(ui, "flow-model-" + this.node.id,
+                Array.from(options, ([value, label]) => ({ value, label })), profile[key], chooseModel,
+                "vnccs-creator-model-card is-picker-head is-selected");
+            model.ariaLabel = modes[mode];
+            const installed = ((mode === "illustrious" ? local.checkpoints : local.diffusion_models) || [])
+                .some(path => path.replaceAll("\\", "/") === profile[key]);
+            model.append(element("span", "vnccs-creator-model-card-status " + (installed ? "ok" : "missing"),
+                installed ? "Installed" : "Not installed"));
+            wrap.append(model);
+            ui._playMotion(model, [{ opacity: 0, transform: "translateY(6px)" }, { opacity: 1, transform: "none" }]);
+        } else wrap.append(this.select(modes[mode], options, profile[key], chooseModel));
+        const controls = {};
         for (const [field, label, list] of [["sampler_name", "Sampler", local.samplers], ["scheduler", "Scheduler", local.schedulers]]) {
-            row.append(this.select(label, [...new Set([profile[field], ...list])].map(s => [s,s]), profile[field], v => set(field, v)));
+            const values = [...new Set([profile[field], ...list])];
+            if (creator) {
+                const block = element("div", "vnccs-creator-gen-param-field");
+                const select = this.tools.createSakuraSelect(this.creatorUI, "flow-" + field + "-" + this.node.id,
+                    values, profile[field], v => set(field, v), "vnccs-creator-gen-param-select");
+                select.ariaLabel = label;
+                block.append(element("span", "vnccs-creator-label", label), select);
+                controls[field] = block;
+            } else controls[field] = this.select(label, values.map(s => [s,s]), profile[field], v => set(field, v));
         }
-        const numbers = element("div", "row");
         for (const [field, label, min, max, step] of [["steps", "Steps", 1, 150, 1], ["cfg", "CFG", 0, 30, 0.1],
-            ["seed", "Seed", 0, Number.MAX_SAFE_INTEGER, 1], ["target_size", "Resolution (MP)", 1, 4, 0.1]]) {
-            const item = element("label", "block", label), input = element("input");
-            const mp = field === "target_size";
-            Object.assign(input, { type: "number", min, max, step, value: mp ? (profile[field] / 1024).toFixed(1) : profile[field] });
+            ["seed", "Seed", 0, Number.MAX_SAFE_INTEGER, 1]]) {
+            const item = element("label", creator ? "vnccs-creator-gen-param-field" : "block");
+            item.append(element("span", creator ? "vnccs-creator-label" : "", label));
+            const input = element("input", creator ? "vnccs-creator-gen-param-input" : "");
+            Object.assign(input, { type: "number", min, max, step, value: profile[field] });
             input.required = true;
             input.oninput = () => {
-                if (input.validity.valid) set(field, mp ? Math.round(input.valueAsNumber * 1024) : input.valueAsNumber);
+                if (input.validity.valid) set(field, input.valueAsNumber);
             };
-            input.onblur = () => { if (!input.validity.valid) input.value = mp ? (profile[field] / 1024).toFixed(1) : profile[field]; };
-            item.append(input); numbers.append(item);
+            input.onblur = () => { if (!input.validity.valid) input.value = profile[field]; };
+            item.append(input);
+            controls[field] = item;
         }
-        wrap.append(row, numbers);
-    }
-
-    async styleGallery(holder, mode) {
-        const s = this.state;
-        const current = () => !this._disposed && s === this.state && this.content.contains(holder);
-        try {
-            const catalogMode = mode === "qi2" ? mode : "anima";
-            const data = this.styles[catalogMode] ||= await request("character_styles?mode=" + catalogMode, undefined, this.loading.signal);
-            if (!current()) return;
-            const items = data.groups.flatMap(g => g.styles);
-            const none = { id: "none", label: "Original", prompt: "" };
-            const entries = [none, ...items.filter(i => i.id !== "none")];
-            const selected = s.styles[mode]?.id || "none";
-            holder.replaceChildren();
-            for (const item of entries) {
-                const b = button("", () => {
-                    holder.querySelector(".chosen")?.classList.remove("chosen");
-                    b.classList.add("chosen");
-                    s.styles[mode] = { id: item.id, prompt: item.prompt };
-                    this.sync();
-                }, "", "tile" + (selected === item.id ? " chosen" : ""));
-                const preview = item.image?.startsWith("/vnccs/character_styles/preview?");
-                const img = preview ? element("img") : element("div", "art check");
-                if (preview) Object.assign(img, { loading: "lazy", alt: "", draggable: false, src: api.apiURL(item.image) });
-                else img.innerHTML = icon("spark");
-                b.title = item.label;
-                b.append(img, element("span", "name", item.label));
-                holder.append(b);
-            }
-            const active = holder.querySelector(".chosen");
-            holder.scrollLeft = this.galleryOffsets[mode] ?? (active ? active.offsetLeft - holder.firstElementChild.offsetLeft : 0);
-            holder.onscroll = () => { this.galleryOffsets[mode] = holder.scrollLeft; };
-            holder.onwheel = event => {
-                if (holder.scrollWidth <= holder.clientWidth) return;
-                event.preventDefault();
-                event.stopPropagation();
-                holder.scrollLeft += Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
-            };
-        } catch (error) {
-            if (current()) holder.textContent = "Character Creator styles unavailable.";
+        wrap.append(resolutionControl(this.tools, profile, set));
+        const { steps, cfg, seed, sampler_name: sampler, scheduler } = controls;
+        if (creator) {
+            const grid = element("div", "vnccs-creator-gen-param-grid");
+            grid.append(steps, sampler, cfg, scheduler);
+            wrap.append(grid, seed);
+        } else {
+            const row = element("div", "row"), numbers = element("div", "row");
+            row.append(sampler, scheduler);
+            numbers.append(steps, cfg, seed);
+            wrap.append(row, numbers);
         }
     }
 
-    async choose(job, file, name) {
+    generationFields(holder) {
+        this.releasePicker?.();
+        this.releasePicker = null;
+        const style = this.$(".attributes .style-picker");
+        style.textContent = "Loading styles…";
+        holder.replaceChildren();
+        this.settings(holder, this.state.mode);
+        void mountStyles(this, style);
+    }
+
+    async choose(job, file, name, sprites = null, sprite = null) {
         job.report("Loading character");
-        const data = await sourceImage(file, name);
+        const data = await sourceImage(file, name, sprite);
+        job.signal.throwIfAborted();
         await this.commit("source", { image: data }, job);
         this.state.name = name;
+        this.sprites = sprites;
+        this.state.library = sprites ? { character: name, costume: sprites.costume, sprite: sprite?.name } : null;
+    }
+
+    library(wrap) {
+        const names = this.data.characters, selected = this.state.library;
+        if (!names.length) {
+            wrap.append(element("p", "", "No VNCCS characters available. Upload an image or create a character."));
+            return;
+        }
+        const load = (name, costume = "") => {
+            if (!name) return;
+            this.perform(async job => {
+                job.report("Loading sprites");
+                const sprites = await spriteCatalog(name, costume, job.signal);
+                this.sprites = sprites;
+                if (!sprites.sprites.length && costume) {
+                    throw new Error("No sprites in this costume. Choose another costume.");
+                }
+                await this.choose(job, null, name, sprites, sprites.sprites[0]);
+            });
+        };
+        const data = this.sprites;
+        const row = element("div", "row");
+        const list = this.select("Character", [["", "Choose a character"], ...names.map(n => [n,n])],
+            data?.character || selected?.character || "", name => load(name));
+        list.querySelector("option").disabled = true;
+        row.append(list);
+        if (data?.costumes.length) row.append(this.select("Costume", data.costumes.map(n => [n,n]),
+            data.costume, costume => load(data.character, costume)));
+        wrap.append(row);
+        if (!data?.sprites.length) return;
+        const grid = element("div", "sprites");
+        wrap.append(element("h3", "", "Sprite"), grid);
+        for (const sprite of data.sprites) {
+            const active = data.character === selected?.character && data.costume === selected?.costume && sprite.name === selected?.sprite;
+            const tile = button("", () => {
+                if (!active) this.perform(job => this.choose(job, null, data.character, data, sprite));
+            }, "", "sprite check" + (active ? " chosen" : ""));
+            tile.title = sprite.name;
+            tile.setAttribute("aria-label", sprite.name);
+            tile.setAttribute("aria-pressed", String(active));
+            const img = element("img");
+            Object.assign(img, { loading: "lazy", alt: sprite.name, draggable: false, src: sprite.url });
+            tile.append(img);
+            grid.append(tile);
+        }
+        const current = grid.querySelector(".chosen");
+        if (current) this.content.scrollTop = Math.max(0, grid.offsetTop + current.offsetTop + current.offsetHeight - this.content.clientHeight);
     }
 
     character() {
@@ -442,34 +524,54 @@ export class FlowStudio {
         wrap.append(file);
         const actions = [];
         if (s.sourceMode === "VNCCS") {
-            const names = this.data.characters;
-            if (names.length) wrap.append(this.select("Character reference", [["", "Choose a character"], ...names.map(n => [n,n])],
-                names.includes(s.name) ? s.name : "", name => { if (name) this.perform(job => this.choose(job, null, name)); }));
-            else wrap.append(element("p", "", "No VNCCS characters available. Upload an image or create a character."));
+            this.library(wrap);
         } else if (s.sourceMode === "Upload") {
             wrap.append(element("p", "", m.source ? s.name : "Choose a full-body PNG, JPEG or WebP image."));
         } else {
-            const models = element("div", "row");
-            models.id = "model";
-            for (const [id, name] of Object.entries(modes)) models.append(button(name, () => {
-                s.mode = id; this.sync(); this.render();
-            }, "", s.mode === id ? "chosen" : ""));
-            const gallery = element("div", "stylegrid", "Loading styles…");
-            wrap.append(models, gallery);
-            void this.styleGallery(gallery, s.mode);
-            this.settings(wrap, s.mode);
-            wrap.append(this.text("Character prompt", s, "description"));
+            const columns = element("div", "creator-layout " + (this.tools ? "vnccs-common-ui-host" : "fallback"));
+            wrap.append(columns);
+            this.creatorUI = this.tools?.createSakuraInteractions(columns, this.node);
+            const right = element("div", "creator-controls");
+            const clothes = element("div", "clothes vnccs-creator-col");
+            const panel = attributes(this, clothes);
+            const settings = element("div", "generation vnccs-creator-col");
+            const models = element("div", "vnccs-creator-tab-row");
+            const holder = element("div", "vnccs-creator-subsection");
+            const selectMode = id => {
+                const changed = s.mode !== id;
+                s.mode = id;
+                panel.updateBackground(changed);
+                for (const tab of models.children) {
+                    const selected = tab.value === id;
+                    tab.classList.toggle("is-active", selected);
+                    tab.setAttribute("aria-pressed", String(selected));
+                }
+                models.style.setProperty("--selected", ["qi2", "anima", "illustrious"].indexOf(id));
+                this.generationFields(holder);
+            };
+            for (const id of ["qi2", "anima", "illustrious"]) {
+                const tab = button(modes[id], () => { selectMode(id); this.sync(); }, "", "vnccs-creator-tab");
+                tab.value = id;
+                models.append(tab);
+            }
+            settings.append(element("div", "vnccs-creator-section-title", "Generation"), models, holder);
+            right.append(settings, clothes);
+            columns.append(panel, right);
+            selectMode(s.mode);
             actions.push(this.primary("Create character", async job => {
-                const prompt = s.description.trim();
-                if (!prompt) throw new Error("Describe the character first.");
-                const positive = [s.profiles[s.mode].aesthetics, s.styles[s.mode]?.prompt, prompt,
-                    "solo, standing, full body, front view, simple white background"].filter(Boolean).join(", ");
-                const result = await draw(this.data, s.mode, s.profiles[s.mode], positive, job);
+                const info = { ...s.character, ...s.styles[s.mode] };
+                const { positive, negative } = await request("flow/character", {
+                    mode: s.mode, character_info: info, costume_info: s.costume,
+                }, job.signal);
+                const result = await draw(this.data, s.mode, { ...s.profiles[s.mode], negative }, positive, job);
                 await this.commit("source", result, job);
+                this.sprites = s.library = null;
                 s.name = "New character";
             }, "spark"));
         }
-        if (m.source) {
+        const libraryMatches = !this.sprites || (s.library?.character === this.sprites.character &&
+            s.library?.costume === this.sprites.costume);
+        if (m.source && (s.sourceMode !== "VNCCS" || libraryMatches)) {
             if (m.frames) actions.push(button("A-pose", () => this.go(1), "next"));
             else actions.push(this.primary("Prepare poses", async job => {
                 const captures = await captureFrames(m.source.image, sizes(s.profiles.qi2), job.signal, job.report);
@@ -480,10 +582,10 @@ export class FlowStudio {
         this.actions(...actions);
     }
 
-    pose(page) {
+    pose(page, entering) {
         const s = this.state, m = this.media;
         const key = stages[page], capture = m.frames[page - 1];
-        const wrap = element("div", "wrap"), samples = element("div", "row");
+        const wrap = element("div", "wrap pose-layout"), samples = element("div", "row");
         this.content.append(wrap);
         this.heading(titles[page] + " framing", "Pose Studio");
         for (const src of [capture.image, m.source.image]) {
@@ -493,13 +595,25 @@ export class FlowStudio {
         }
         wrap.append(samples);
         this.settings(wrap, "qi2");
-        wrap.append(this.text("Pose prompt", s.prompts, page - 1));
+        if (page === 2 && capture.framing !== portraitFraming) {
+            const refresh = async job => {
+                const [, portrait] = await captureFrames(m.source.image, sizes(s.profiles.qi2), job.signal, job.report);
+                // Refresh the guide only. Keep the A-pose and existing artwork until a new draw succeeds.
+                const frames = [m.frames[0], portrait];
+                const id = await storePixels(frames, job.signal);
+                job.signal.throwIfAborted();
+                m.frames = frames;
+                s.refs.frames = id;
+            };
+            if (entering) void this.perform(refresh);
+            else this.actions(this.primary("Prepare portrait", refresh));
+            return;
+        }
         this.actions(this.primary("Generate " + titles[page].toLowerCase(), async job => {
-            const prompt = [s.prompts[page - 1], "Preserve identity, outfit, colors and hairstyle from image2. Plain white background."].join(" ");
             const output = sizes(s.profiles.qi2)[page - 1];
             const pose = capture.width === output.width && capture.height === output.height ? capture :
-                { ...output, image: fitImage(await uc.loadImage(capture.image), output.width, output.height).toDataURL() };
-            const result = await draw(this.data, "qi2", s.profiles.qi2, prompt, job, pose, m.source.image);
+                { ...capture, ...output, image: fitImage(await uc.loadImage(capture.image), output.width, output.height).toDataURL() };
+            const result = await draw(this.data, "qi2", s.profiles.qi2, null, job, pose, m.source.image);
             await this.commit(key, result, job);
         }, "spark"), m[key] && button(page === 1 ? "Portrait" : "Head layers", () => this.go(page + 1), "next"));
     }
@@ -511,7 +625,7 @@ export class FlowStudio {
         return [{ ...(page === 3 ? m.portrait : m.full), index: 0, name: page === 3 ? "Portrait" : "Full body" }];
     }
 
-    layers(page) {
+    layers(page, entering) {
         const s = this.state, key = stages[page], inputs = this.inputs(page);
         const plans = s.plans[key];
         const done = page === 5 ? this.complete() : this.media[key];
@@ -524,34 +638,57 @@ export class FlowStudio {
         this.heading(titles[page] + " layer plan", plans ? "LLM proposal" : "Visual analysis");
         const wrap = element("div", "wrap");
         this.content.append(wrap);
-        const analyze = this.primary(plans ? "Analyze again" : "Analyze layers", async job => {
+        const analyze = async job => {
             const proposed = {};
+            this.heading(titles[page] + " layer plan", "Visual analysis");
+            wrap.replaceChildren();
+            const groups = inputs.map(parent => {
+                const group = element("div", "analysis-group");
+                const art = element("div", "art check");
+                art.append(image(parent.image));
+                const status = element("p", "", "Waiting");
+                const details = element("div");
+                details.append(element("h3", "", parent.name), status);
+                group.append(art, details);
+                wrap.append(group);
+                return { group, status };
+            });
             for (const [i, parent] of inputs.entries()) {
-                const label = "Planning " + parent.name + " · " + (i + 1) + "/" + inputs.length;
-                const data = await job.run(label, debug_id => request("flow/plan", {
-                    debug_id, stage: key, parent: parent.name, image: parent.image,
-                }, job.signal), false);
+                const { group, status } = groups[i];
+                group.classList.add("active");
+                status.textContent = "Identifying layers…";
+                if (group.offsetTop + group.offsetHeight > this.content.scrollTop + this.content.clientHeight)
+                    this.content.scrollTop = group.offsetTop - 16;
+                const label = "Analyzing " + parent.name + " · " + (i + 1) + "/" + inputs.length;
+                const data = await job.run(label, debug_id => {
+                    job.report(label, i / inputs.length);
+                    return request("flow/plan", { debug_id, stage: key, parent: parent.name, image: parent.image }, job.signal);
+                }, false);
                 proposed[parent.index] = data.layers;
+                group.classList.remove("active");
+                status.textContent = data.layers.map(layer => layer.name).join(" · ");
             }
             s.plans[key] = proposed;
             this.review = true;
-        }, "spark");
+        };
         if (!plans) {
-            wrap.append(element("p", "", "Analyze the image to propose layers. You can edit the prompts before generation."));
-            if (page === 5) this.board(page);
-            this.actions(analyze);
+            // Stop and errors also render this view. Only entering the tab starts a new job.
+            if (entering) void this.perform(analyze);
+            else this.actions(this.primary("Retry analysis", analyze, "spark"));
             return;
         }
         wrap.append(element("p", "", "Review the prompts before running Ming. Guide and background layers are excluded from the PSD."));
         for (const parent of inputs) {
             const specs = plans[parent.index];
             wrap.append(element("h3", "", parent.name + " · " + specs.length + " / 16"));
+            const list = element("ol", "prompts");
             for (const spec of specs) {
-                const row = element("div", "prompt");
+                const row = element("li", "prompt");
                 const guide = spec.role === "head" ? " · alignment guide" : spec.role !== "part" ? " · excluded" : "";
-                row.append(image(parent.image), this.text(spec.name + guide, spec, "description", 1024));
-                wrap.append(row);
+                row.append(this.text(spec.name + guide, spec, "description", 1024));
+                list.append(row);
             }
+            wrap.append(list);
         }
         const confirm = this.primary("Confirm & generate", async job => {
             if (inputs.some(p => plans[p.index].some(spec => !spec.description.trim()))) throw new Error("Complete the layer descriptions.");
@@ -559,12 +696,14 @@ export class FlowStudio {
             // Keep the last complete set intact until all of its replacements are ready.
             const pending = { body: this.media.body, head: this.media.head, full: this.media.full };
             const refs = {};
+            const empty = [];
             if (page === 5) this.board(page, undefined, pending);
             for (const [i, parent] of inputs.entries()) {
                 const label = "Separating " + parent.name + " · " + (i + 1) + "/" + inputs.length;
                 const specs = plans[parent.index];
                 const cacheKey = page === 5 ? "detail_" + parent.index : key;
-                const parts = await separate(job, selection, parent, specs, label);
+                const { parts, skipped } = await separate(job, selection, parent, specs, label);
+                empty.push(...skipped.map(name => page === 5 ? parent.name + " / " + name : name));
                 if (page === 5) {
                     pending[cacheKey] = parts;
                     refs[cacheKey] = await storePixels(parts, job.signal);
@@ -584,9 +723,11 @@ export class FlowStudio {
                 Object.assign(this.media, pending);
                 s.hidden = [];
             }
+            if (empty.length) job.notice = "Skipped empty layers · " + empty.join(", ");
             this.review = false;
         }, "spark");
-        this.actions(done && button("Back", () => this.go(page)), analyze, confirm);
+        this.actions(done && button("Back", () => this.go(page)),
+            button("Analyze again", () => this.perform(analyze), "spark"), confirm);
     }
 
     tile(layer, parent, count) {

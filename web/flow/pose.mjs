@@ -2,6 +2,9 @@ import { PoseStudioWidget } from "../vnccs_pose_studio.js";
 import { composePoseReference } from "../unicanvas/pose_state.mjs";
 import { surface } from "./layers.mjs";
 
+const portraitSpan = 1.35, portraitCenter = 0.64;
+export const portraitFraming = `${portraitSpan}:${portraitCenter}`;
+
 function frame(viewer, size, portrait) {
     const { width, height } = size;
     const fit = viewer.computeModelFitFraming(width, height, 0, 0, 0.09);
@@ -16,8 +19,8 @@ function frame(viewer, size, portrait) {
     const top = center.y - fit.offsetY + fullHeight * 0.41;
     const span = top - shoulder.y;
     if (!(span > 0)) throw new Error("Cannot frame the shoulders.");
-    return { zoom: fit.zoom * fullHeight / (span * 1.38),
-        offsetX: center.x - shoulder.x, offsetY: center.y - (shoulder.y + span * 0.46) };
+    return { zoom: fit.zoom * fullHeight / (span * portraitSpan),
+        offsetX: center.x - shoulder.x, offsetY: center.y - (shoulder.y + span * portraitCenter) };
 }
 
 function setAPose(viewer) {
@@ -62,7 +65,8 @@ export async function captureFrames(reference, sizes, signal, report) {
             const image = viewer.capture(size.width, size.height, f.zoom, [255, 255, 255], f.offsetX, f.offsetY,
                 0, 0, { hideReference: true });
             if (!image) throw new Error("Pose Studio capture failed.");
-            return { ...size, image };
+            return { ...size, image, positive: studio.generatePromptFromLights(studio.lightParams),
+                ...(index === 1 ? { framing: portraitFraming } : {}) };
         });
     } finally {
         studio.dispose();
@@ -70,10 +74,11 @@ export async function captureFrames(reference, sizes, signal, report) {
     }
 }
 
-export async function poseInput(capture, reference, prompt, loadImage) {
+export async function poseInput(capture, reference, loadImage) {
     const layer = { pose: { character: { source: "upload", dataURL: reference } } };
     const image2 = await composePoseReference({ layers: [layer], _createCanvas: surface, loadImage }, layer, capture);
-    const positive = PoseStudioWidget.prototype.generatePromptFromLights.call(
-        { exportParams: { keepOriginalLighting: true } }, [], prompt);
+    // Older captures predate the stored Studio export.
+    const positive = capture.positive ?? PoseStudioWidget.prototype.generatePromptFromLights.call(
+        { exportParams: {} }, [], "");
     return { pose_edit: { image1: capture.image, image2: image2.toDataURL() }, positive };
 }

@@ -15,13 +15,17 @@ const pause = () => new Promise(resolve => setTimeout(resolve, 1200));
 
 export async function request(path, body, signal) {
     const options = { signal, cache: "no-store" };
+    // Cold model loads and sampling run in the same request. Stop owns cancellation.
+    if (path === "unicanvas/draw" || path === "flow/plan") options.timeoutMs = null;
     if (body !== undefined) Object.assign(options, { method: "POST", body: JSON.stringify(body),
         headers: { "Content-Type": "application/json", "X-VNCCS-CSRF": "1" } });
     const response = await api.fetchApi("/vnccs/" + path, options);
-    if (!response.ok && !response.headers.get("Content-Type")?.includes("json"))
-        throw new Error(path.split("?")[0] + " · HTTP " + response.status);
+    if (!response.ok) {
+        const message = response.headers.get("Content-Type")?.includes("json") && (await response.json()).error;
+        throw Object.assign(new Error(message || path.split("?")[0] + " · HTTP " + response.status), { status: response.status });
+    }
     const result = await response.json();
-    if (!response.ok || result.error) throw new Error(result.error || "HTTP " + response.status);
+    if (result.error) throw new Error(result.error);
     if (result.cancelled) throw new DOMException("Stopped", "AbortError");
     return result;
 }
@@ -41,9 +45,41 @@ export async function loadPixels(id, signal) {
     return result.state.flow;
 }
 
-export async function sourceImage(file, name) {
+const charactersPath = "cg-creator/characters";
+
+export async function spriteCatalog(character, costume, signal) {
+    const base = charactersPath + "/" + encodeURIComponent(character);
+    const read = value => request(base + "?" + new URLSearchParams({ costume: value }), undefined, signal);
+    let catalog = await read(costume).catch(error => {
+        if (signal.aborted || error.status !== 404) throw error;
+        return {};
+    });
+    // VNCCS may list the base costume even before it has any generated sprites.
+    if (!costume && !catalog.sprites?.length) {
+        for (const next of catalog.costumes || []) {
+            if (next === catalog.costume) continue;
+            const candidate = await read(next);
+            if (candidate.sprites?.length) { catalog = candidate; break; }
+        }
+    }
+    const selected = catalog.costume || costume;
+    let sprites = (catalog.sprites || []).map(({ name }) => ({
+        name, url: api.apiURL("/vnccs/" + base + "/sprite?" + new URLSearchParams({ costume: selected, sprite: name })),
+    }));
+    if (!Array.isArray(catalog.sprites)) {
+        const params = new URLSearchParams({ character, costume: selected });
+        const { count } = await request("get_character_pose_preview_meta?" + params, undefined, signal).catch(() => ({}));
+        sprites = Array.from({ length: count || 0 }, (_, i) => ({
+            name: "Pose " + (i + 1), url: api.apiURL("/vnccs/get_character_pose_preview?" + params + "&index=" + i),
+        }));
+    }
+    signal.throwIfAborted();
+    return { character, costumes: catalog.costumes || [], costume: selected, sprites };
+}
+
+export async function sourceImage(file, name, sprite) {
     if (file && file.size > 32 * 1024 * 1024) throw new Error("Choose an image smaller than 32 MB.");
-    const url = file ? URL.createObjectURL(file) : await UniCanvasPoseEditor.characterImage(name);
+    const url = file ? URL.createObjectURL(file) : sprite?.url || await UniCanvasPoseEditor.characterImage(name);
     try {
         const image = await uc.loadImage(url);
         if (image.width * image.height > 4096 ** 2) throw new Error("Character image exceeds 16 megapixels.");
@@ -58,7 +94,7 @@ export async function catalog(signal) {
     const [profiles, local, center, characters, registry] = await Promise.all([
         get("flow/profiles"), get("unicanvas/assets"),
         get("control_center/check?repo_id=" + encodeURIComponent(repo)).catch(() => ({})),
-        get("context_lists").catch(() => ({})), get("unicanvas/presets"),
+        get(charactersPath).catch(() => get("context_lists")).catch(() => ({})), get("unicanvas/presets"),
     ]);
     return { profiles, local, center, characters: characters.characters || [], presets: registry.presets };
 }
@@ -142,7 +178,7 @@ export function renderSettings(mode, profile, positive) {
 
 export function sizes(profile) {
     const pixels = profile.target_size * 1024;
-    const unit = Math.max(1, Math.round(Math.sqrt(pixels / 144) / 16)) * 16;
+    const unit = Math.max(1, Math.round(Math.sqrt(pixels / 144) / 8)) * 8;
     const side = Math.round(Math.sqrt(pixels) / 16) * 16;
     return [{ width: 9 * unit, height: 16 * unit }, { width: side, height: side }];
 }
@@ -151,11 +187,11 @@ export async function draw(catalog, mode, profile, prompt, job, capture, referen
     if (capture && mode !== "qi2") throw new Error("Pose Studio requires Qwen Image 2.1.");
     await ensureAssets(catalog, mode, profile, job);
     const { width, height } = capture || sizes(profile)[0];
-    const pose = capture ? await poseInput(capture, reference, prompt, uc.loadImage) : null;
+    const pose = capture ? await poseInput(capture, reference, uc.loadImage) : null;
     const result = await job.run("Rendering with " + modes[mode], id => request("unicanvas/draw", {
         debug_id: id, mode: pose ? "img2img" : "txt2img", source_empty: !pose,
         ...(pose ? { pose_edit: pose.pose_edit } : { image: surface(width, height).toDataURL() }),
-        settings: renderSettings(mode, profile, pose?.positive || prompt),
+        settings: renderSettings(mode, profile, pose ? pose.positive : prompt),
         inference_size: { width, height }, output_size: { width, height },
     }, job.signal));
     const image = await uc.loadImage(api.apiURL("/view?" + new URLSearchParams(result.image)));
@@ -188,13 +224,19 @@ export async function separate(job, selection, input, layers, label) {
     }, job.signal));
     if (result.cancelled) throw new DOMException("Stopped", "AbortError");
     if (result.layers?.length !== layers.length) throw new Error("Ming returned incomplete layers.");
-    const parts = [];
+    const parts = [], skipped = [];
     const rect = input.rect || { x: 0, y: 0, width: input.width, height: input.height };
     for (const [i, spec] of layers.entries()) {
         if (spec.role === "discard" || spec.role === "background") continue;
         const image = await uc.loadImage(result.layers[i].image);
         job.signal.throwIfAborted();
-        parts.push(cropLayer(image, spec, rect));
+        const part = cropLayer(image, spec, rect);
+        if (part) parts.push(part);
+        else if (spec.role === "head") throw new Error("Empty alignment head. Review its prompt before assembling the portrait.");
+        else skipped.push(spec.name);
     }
-    return parts;
+    // If a detail pass produced nothing, keep the already separated parent intact.
+    if (!parts.length && input.rect) parts.push(input);
+    if (!parts.some(part => part.role === "part")) throw new Error("No visible Ming layers for " + input.name + ". Review the prompts.");
+    return { parts, skipped };
 }

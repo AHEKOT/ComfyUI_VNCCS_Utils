@@ -32,7 +32,7 @@ export function cropLayer(image, spec, rect) {
     const canvas = surface(image.width, image.height);
     canvas.getContext("2d").drawImage(image, 0, 0);
     const box = alphaBounds(canvas);
-    if (!box) throw new Error("Empty Ming layer: " + spec.name + ". Review its prompt.");
+    if (!box) return null;
     const { left, top, width, height } = box;
     const crop = surface(width, height);
     crop.getContext("2d").drawImage(canvas, left, top, width, height, 0, 0, width, height);

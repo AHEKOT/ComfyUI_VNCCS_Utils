@@ -7,11 +7,13 @@ import { fileURLToPath } from "node:url";
 
 const { chromium } = createRequire(new URL("../e2e/package.json", import.meta.url))("playwright");
 const root = fileURLToPath(new URL("../../web/", import.meta.url));
+const creatorRoot = process.argv[4];
 const output = resolve(process.argv[3] || "tests/e2e/evidence/flow");
 await mkdir(output, { recursive: true });
 const browser = await chromium.launch({ headless: true, args: ["--enable-unsafe-swiftshader"],
     ...(process.argv[2] ? { executablePath: process.argv[2] } : {}) });
 const page = await browser.newPage({ viewport: { width: 1840, height: 1190 } });
+page.setDefaultTimeout(5500);
 const errors = [], snapshots = new Map(), draws = [], splits = [];
 page.on("pageerror", e => { errors.push(String(e)); console.error(e); });
 page.on("console", m => { if (m.type() === "error") console.error(m.text()); });
@@ -47,11 +49,15 @@ window.sample=(name)=>{
 </script>`;
 const profile = {cfg:1,steps:25,sampler_name:"euler",scheduler:"simple",target_size:1024};
 const responses = {
+    "qwen_vl_model_status":{ready:true},
+    "character_wizard":{sex:"female",age:28,face:"freckles"},
+    "clothes_wizard":{top:"Linen shirt",bottom:"Blue jeans",shoes:"Sneakers",head:"Hat",face:"Glasses"},
     "flow/profiles": {qi2:{...profile,diffusion_model_name:"qi2",clip_name:"clip",vae_name:"vae"},
         anima:{...profile,diffusion_model_name:"anima",clip_name:"clip",vae_name:"vae"},illustrious:{...profile,ckpt_name:"il"}},
-    "context_lists": {characters:["Aurelia"]}, "unicanvas/presets":{presets:[]},
+    "cg-creator/characters": {characters:["Aurelia"]},
+    "get_tags":{tags:{hair_color:[{group:"Hair color",tag:"red_hair",label:"Red hair"}]}}, "unicanvas/presets":{presets:[]},
     "unicanvas/assets":{samplers:["euler"],schedulers:["simple"],diffusion_models:["qi2","anima"],checkpoints:["il"],text_encoders:["clip"],vae_models:["vae"]},
-    "character_styles":{groups:[{styles:[{id:"ink",label:"Ink",prompt:"ink illustration"},
+    "character_styles":{groups:[{label:"Illustration",styles:[{id:"ink",label:"Ink",prompt:"ink illustration"},
         ...Array.from({length:18},(_,i)=>({id:"s"+i,label:"Illustration "+i,prompt:"style "+i}))]}]},
     "sam3d/process_image_to_pose_json":{pose_data:{canonical_keypoints_3d:[
         [0,-.88,0],[.04,-.91,0],[-.04,-.91,0],[.09,-.88,0],[-.09,-.88,0],
@@ -61,27 +67,62 @@ const responses = {
     "unicanvas/decompose/assets":{assets:{model:[{variant:"int8_convrot",installed:true}],encoder:[{variant:"w4a8",installed:true}],vae:[{installed:true}]}},
 };
 let png, data, holdSplit;
+const analyzed=[], headStarted=Promise.withResolvers(), pendingHead=Promise.withResolvers(), pendingFins=Promise.withResolvers();
 await page.route("**/*",async route=>{
     const req=route.request(), path=new URL(req.url()).pathname, key=path.slice("/vnccs/".length);
     if(path==="/")return route.fulfill({body:html,contentType:"text/html"});
     const js=body=>route.fulfill({body,contentType:"text/javascript"});
     if(path==="/scripts/app.js")return js("export const app={extensions:[],registerExtension(e){this.extensions.push(e)},graph:{_nodes:[]}}");
     if(path==="/scripts/api.js")return js("export const api={apiURL:p=>p,fetchApi:(...a)=>fetch(...a),addEventListener(){},removeEventListener(){}}");
+    if(path==="/extensions")return route.fulfill({json:creatorRoot?["/extensions/vnccs-ui/vnccs_character_creator_v2.js"]:[]});
+    if(creatorRoot&&path.startsWith("/vnccs-ui/")){
+        const file=resolve(creatorRoot,path.slice(10));
+        assert.ok(file.startsWith(resolve(creatorRoot)+sep));
+        return js(await readFile(file));
+    }
     if(path.startsWith("/web/")){
         const file=resolve(root,path.slice(5));
         assert.ok(file.startsWith(root.endsWith(sep)?root:root+sep));
         return js(await readFile(file));
     }
-    if(path==="/view"||key==="get_cached_preview") return route.fulfill({body:png,contentType:"image/png"});
+    const params=new URL(req.url()).searchParams;
+    if(key==="cg-creator/characters/Aurelia"){
+        const costume=params.get("costume")||"Empty";
+        return route.fulfill({json:{character:"Aurelia",costumes:["Empty","Spring","Autumn"],costume,
+            sprites:costume==="Empty"?[]:["Idle","Front"].map(pose=>({name:costume+" "+pose+".png"}))}});
+    }
+    if(key==="cg-creator/characters/Aurelia/sprite"){
+        const img=params.get("sprite")==="Autumn Front.png"?data[""]:data["Jacket"];
+        return route.fulfill({body:Buffer.from(img.split(",")[1],"base64"),contentType:"image/png"});
+    }
+    if(path==="/view") return route.fulfill({body:png,contentType:"image/png"});
     let json=responses[key]||{};
     const input=req.headers()["content-type"]?.includes("application/json")?req.postDataJSON():{};
     if(key==="unicanvas_state_upload"){
         snapshots.set(input.state_id,input.state);
         json={state_id:input.state_id,status:"ok"};
     }else if(key.startsWith("unicanvas_state/"))json={state:snapshots.get(key.split("/")[1])};
+    else if(key==="flow/character"){
+        const info=input.character_info;
+        if(creatorRoot){
+            assert.equal(info.face,"freckles");
+            assert.equal(info.background_color,"Blue");
+            assert.equal(info.framing,"cowboy_shot");
+            assert.deepEqual(input.costume_info,{...responses.clothes_wizard,top:"Yellow hoodie"});
+        }
+        assert.match(info.hair,/red hair/);
+        json={positive:[info.hair,info.style_prompt].join(", "),negative:"test"};
+    }
     else if(key==="unicanvas/draw"){draws.push(input);json={image:{filename:"sample.png",type:"temp"}}}
     else if(key==="flow/plan"){
-        const parts=input.stage==="head"?["Portrait"]:input.stage==="body"?["Head","Jacket","Fins"]:
+        analyzed.push(input.parent);
+        if(analyzed.length===1){
+            headStarted.resolve();
+            await pendingHead.promise;
+            return route.abort();
+        }
+        if(input.parent==="Fins")await pendingFins.promise;
+        const parts=input.stage==="head"?["Mouth","Portrait"]:input.stage==="body"?["Head","Jacket","Fins"]:
             input.parent==="Fins"?["Left fin","Right fin"]:["Fabric"];
         json={layers:[...parts.map(name=>({name,description:"Extract "+name,role:name==="Head"?"head":"part"})),
             {name:"Background",description:"Empty backdrop",role:"background"}]};
@@ -106,23 +147,60 @@ async function capture(name,width=1440,height=960,scale=1){
         return {sel,width:Math.round(b.width),height:Math.round(b.height),inside:b.top>=m.top-1&&b.left>=m.left-1&&b.right<=m.right+1&&b.bottom<=m.bottom+1,overflow:el.scrollWidth-el.clientWidth,vertical:el.scrollHeight-el.clientHeight};
     }));
     assert.ok(metrics.every(m=>m.inside&&(m.sel===".actions"&&name==="empty"||m.width>0&&m.height>0)&&m.overflow<=1),JSON.stringify(metrics));
-    if(["creator","portrait","poses"].includes(name))assert.equal(metrics.find(m=>m.sel==="#content").vertical,0);
+    if(["creator","compact","wide","portrait","poses"].includes(name))assert.equal(metrics.find(m=>m.sel==="#content").vertical,0);
     await frame.screenshot({path:resolve(output,name+".png")});
     await writeFile(resolve(output,name+".geometry.json"),JSON.stringify({width,height,scale,metrics},null,2));
-    console.log(name,width,height,scale,metrics.slice(4,6));
+    console.log(name,width,height,scale,metrics.slice(4,6).map(m=>[m.width,m.height]));
+    return (await page.locator("nav button").first().boundingBox()).height;
 }
 try{
     await page.goto("http://localhost/");
     await idle();
-    data=await page.evaluate(()=>Object.fromEntries(["","Head","Jacket","Fins","Portrait","Fabric","Left fin","Right fin"].map(n=>[n,sample(n==="Portrait"?"Head":n)])));
+    data=await page.evaluate(()=>Object.fromEntries(["","Head","Jacket","Fins","Portrait","Fabric","Left fin","Right fin","Mouth"].map(n=>[n,sample(n==="Portrait"?"Head":n)])));
     png=Buffer.from(data[""].split(",")[1],"base64");
     await capture("empty",1020,900,.8);
-    await click("Create");await click("Anima");await click("Ink");
-    await page.locator(".stylegrid").hover();
-    await page.mouse.wheel(0,230);
-    await page.waitForFunction(()=>studio.$(".stylegrid").scrollLeft>0);
-    await page.locator("textarea").fill("Test character");
-    await capture("creator");
+    await click("Create");await click("Anima");
+    if(creatorRoot){
+        await click("Qwen Image 2.1");
+        await click("Male");
+        await capture("attributes");
+        await click("Blue");
+        await click("Anima");
+        assert.ok(await page.getByRole("button",{name:"Alpha",exact:true}).isDisabled());
+        assert.equal(await page.getByRole("button",{name:"Blue",exact:true}).getAttribute("aria-pressed"),"true");
+        await page.getByRole("combobox",{name:"Framing"}).click();
+        await page.getByRole("option",{name:"Cowboy shot"}).click();
+        await click("Character wizard");
+        await page.getByRole("dialog").locator("textarea").fill("A redhead in casual clothes with glasses");
+        await capture("wizard");
+        await click("Fill fields");
+        await page.waitForFunction(()=>studio.state.costume?.face==="Glasses");
+        await page.locator(".vnccs-common-wizard-reveal").first().waitFor({state:"detached"});
+        await page.getByRole("textbox",{name:"Top",exact:true}).fill("Yellow hoodie");
+        await page.locator(".creator-controls").evaluate(el=>el.scrollTop=el.scrollHeight);
+        await capture("clothes");
+        await page.locator(".creator-controls").evaluate(el=>el.scrollTop=0);
+        await page.getByRole("combobox",{name:"Sampler"}).click();
+        await page.getByRole("option",{name:"euler"}).click();
+        await page.locator(".vnccs-style-summary").click();
+        await page.locator(".vnccs-style-card").first().waitFor();
+        await frame.screenshot({path:resolve(output,"styles.png")});
+        await click("Ink");
+        await click("Choose hair presets");await click("Red hair");await click("Apply");
+        assert.equal(await page.locator('[data-key="hair"] .vnccs-creator-trait-text').textContent(),"red hair");
+    }else{
+        await page.locator('.style-picker select').selectOption("ink");
+        await page.locator('[data-key="hair"] input').fill("red hair");
+    }
+    const normal=await capture("creator");
+    const large=await capture("wide",3960,3000,.44);
+    assert.ok(large/.44>2.5*normal);
+    await capture("compact",1020,900);
+    const slider=await page.locator("input.vnccs-creator-resolution-slider").boundingBox();
+    await page.mouse.move(slider.x+10,slider.y+slider.height/2);await page.mouse.down();
+    await page.mouse.move(slider.x+slider.width*.5,slider.y+slider.height/2);
+    assert.equal(await page.locator(".vnccs-creator-resolution-value").textContent(),"2.5 MP");
+    await page.mouse.up();
     await click("Create character");await idle();
     assert.equal(draws[0].settings.generation_mode,"anima");
     assert.match(draws[0].settings.positive,/ink illustration/);
@@ -133,22 +211,70 @@ try{
     await click("Upload");
     await (await picker).setFiles({name:"Upload.png",mimeType:"image/png",buffer:png});
     await idle();
-    assert.equal(await page.locator(".avatar span").textContent(),"Upload.png");
+    assert.equal(await page.locator("#content p").textContent(),"Upload.png");
+    await capture("upload",3960,3000,.44);
     await click("VNCCS");await page.locator("select").click();
     await page.locator(".vnccs-custom-select-option").getByText("Aurelia",{exact:true}).click({timeout:3000});await idle();
-    await click("Prepare poses");await idle();await capture("poses");
+    assert.equal(await page.locator(".sprite.chosen").getAttribute("aria-label"),"Spring Idle.png");
+    await page.locator("select").last().click();
+    await page.locator(".vnccs-custom-select-option").getByText("Autumn",{exact:true}).click();await idle();
+    await click("Autumn Front.png");await idle();
+    assert.equal(await page.evaluate(()=>studio.media.source.image===sample("")),true);
+    await page.evaluate(()=>node.onConfigure());await idle();
+    assert.equal(await page.locator(".sprite.chosen").getAttribute("aria-label"),"Autumn Front.png");
+    await capture("sprites");
+    await click("Prepare poses");await idle();await capture("poses",3960,3000,.44);
+    assert.equal(await page.locator("textarea").count(),0);
     await click("Generate a-pose");await idle();
-    await click("Portrait");await capture("portrait",1020,900);await click("Generate portrait");await idle();
+    const original=await page.evaluate(()=>({...studio.state.refs}));
+    // Reopen a saved portrait with a mannequin from before framing was tracked.
+    snapshots.get(original.frames).flow[1]={image:data["Jacket"],width:144,height:256};
+    await page.evaluate(()=>node.onConfigure());await idle();
+    await click("Portrait");await idle();
+    const refreshed=await page.evaluate(()=>({...studio.state.refs}));
+    assert.equal(refreshed.full,original.full);
+    assert.notEqual(refreshed.frames,original.frames);
+    const [full,portrait]=snapshots.get(refreshed.frames).flow;
+    assert.deepEqual(full,snapshots.get(original.frames).flow[0]);
+    assert.notEqual(portrait.image,data["Jacket"]);
+    await page.evaluate(()=>node.onConfigure());await idle();
+    assert.equal(await page.evaluate(()=>studio.state.refs.frames),refreshed.frames);
+    await capture("portrait",1020,900);await click("Generate portrait");await idle();
+    assert.equal(draws.at(-1).pose_edit.image1,portrait.image);
     assert.deepEqual(draws.slice(2).map(d=>[d.settings.generation_mode,!!d.pose_edit]),[["qwen_image21",true],["qwen_image21",true]]);
+    for(const draw of draws.slice(2))assert.equal(draw.settings.positive,await page.evaluate(()=>studio.media.frames[0].positive));
     await click("Head layers");
+    await page.locator(".analysis-group.active").waitFor();
+    await headStarted.promise;
+    await click("Stop");
+    pendingHead.resolve();
+    await idle();
+    await click("Retry analysis");
     for(const [index,label] of ["Body layers","Detail layers","View result"].entries()){
-        await click("Analyze layers");await idle();
+        if(index===2){
+            await page.locator(".analysis-group.active").getByText("Fins",{exact:true}).waitFor();
+            assert.match(await page.locator(".analysis-group").first().textContent(),/Fabric/);
+            await capture("analysis");
+            pendingFins.resolve();
+        }
+        await idle();
+        assert.equal(await page.locator(".prompt textarea").count(),[3,4,5][index]);
         assert.equal(splits.length,index);
-        if(index===1){await page.locator("textarea").first().fill("Edited alignment head");await capture("plan")}
+        if(index===1){
+            await page.locator("textarea").first().fill("Edited alignment head");
+            await click("Head");await click("Body");await idle();
+            assert.equal(await page.locator("textarea").first().inputValue(),"Edited alignment head");
+            await capture("plan");
+        }
         await click("Confirm & generate");await idle();
+        if(index===0){
+            assert.match(await page.locator(".info").innerText(),/Skipped empty layers · Mouth/);
+            assert.deepEqual(await page.evaluate(()=>studio.media.head.map(layer=>layer.name)),["Portrait"]);
+        }
         if(index===2)await capture("after");
         await click(label);
     }
+    assert.deepEqual(analyzed,["Portrait","Portrait","Full body","Jacket","Fins"]);
     assert.equal(splits[1].layers[0].description,"Edited alignment head");
     await click("Toggle Fins");
     assert.equal(await page.locator(".composite img[hidden]").count(),2);
@@ -168,7 +294,8 @@ try{
     for(const delta of [22,44]){
         await page.mouse.move(stage.x+100+delta,stage.y+100);
         const dx=await page.evaluate(()=>new DOMMatrix(getComputedStyle(studio.view).transform).m41);
-        assert.ok(Math.abs(dx-delta/1.1)<1);
+        const ratio=await page.evaluate(()=>studio.view.clientWidth/studio.view.getBoundingClientRect().width);
+        assert.ok(Math.abs(dx-delta*ratio)<1);
     }
     await page.mouse.up();
     const download=page.waitForEvent("download",{timeout:7000});
@@ -196,4 +323,8 @@ try{
     assert.equal(await page.evaluate(()=>node.widgets[0].value),raw);
     await page.evaluate(()=>node.onRemoved());
     assert.deepEqual(errors,[]);
+}catch(error){
+    console.error(await page.locator(".info").textContent({timeout:500}).catch(()=>"-"));
+    await frame.screenshot({path:resolve(output,"error.png")});
+    throw error;
 }finally{await browser.close()}
