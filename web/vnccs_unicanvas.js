@@ -12,8 +12,7 @@ import { installCustomSelects } from "./shared/custom_select.mjs?v=20261104-scal
 import { installUniCanvasInputTools } from "./unicanvas/input_tools.mjs?v=1796980200000";
 import { canvasRequest, installCanvasDocuments } from "./unicanvas/documents.mjs?v=1796980200000";
 import { installUniCanvasLayerTools, compositeBlendModeToPsd } from "./unicanvas/layer_tools.mjs?v=1796980200000";
-import { attachUniCanvasMcp } from "./unicanvas/mcp_editor.mjs?v=1796980200000";
-import { uniCanvasMcpSetting } from "./unicanvas/mcp_settings.mjs?v=1796980200000";
+import { attachUniCanvasMcp } from "./unicanvas/mcp_editor.mjs?v=20261212-vnccs";
 import { MODEL_MEMORY_ASSET_FIELDS, sharedModelMemory } from "./unicanvas/model_memory.mjs?v=1796980200000";
 import { installInferenceScaleEdit, inferenceScaleMegapixels, inferenceScaleFromMegapixels, INFERENCE_SCALE_MP_MIN, INFERENCE_SCALE_MP_MAX, INFERENCE_SCALE_MP_STEP } from "./unicanvas/scale_edit.mjs?v=1796980200000";
 import { buildRemoveBgSettings } from "./unicanvas/remove_bg.mjs?v=1796980200000";
@@ -10001,7 +10000,6 @@ app.registerExtension({
         if (app.extensionManager?.registerSidebarTab) syncUniCanvasStandaloneSidebarTab(UniCanvasWidget, value === true);
       },
     },
-    uniCanvasMcpSetting,
   ],
   setup() {
     // Help "?" tooltips render in a body-level layer so no sidebar clips them.

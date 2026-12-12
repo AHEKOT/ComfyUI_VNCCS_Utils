@@ -136,7 +136,7 @@ Use Eyebrows for both brows. Mark these bilateral layers paired:true.
 Give a drawn nose line or shape its own Nose layer. Do not infer one from faint shading.
 Give a visible mouth its own Mouth layer, even a small closed line.
 Place all facial features BEFORE Head (Source Base). This base contains only the face
-skin, contour, shading and attached ears. Never include extracted features, hair, hood
+skin, contour, shading and attached ears. Keep ears with this base until Details. Never include extracted features, hair, hood
 or the composite head. Place Back Hair after the base. Use role "discard" and the
 descriptive name Neck and Clothing for visible shoulders, neck and clothing below the head.
 Use the real name of each part even when it is excluded from export.""",
@@ -197,7 +197,7 @@ mouth: position and expression. skin: face outline, skin tone and attached ears.
 arms: inspect BOTH sides from shoulders to fingers. Include all sleeves, cuffs, hands and gloves.
 Covered arms count as arms. Use null only if neither arms nor sleeves can be seen.
 top_name: short garment noun (e.g. Blouse, Jacket, Dress), no color or decoration.
-torso: neck and central upper garment with attached bow, tie or chest trim. Exclude sleeves,
+torso: entire neck from under the chin and central upper garment with collar and any attached ornament. Exclude sleeves,
 legs and separate lower garments. Describe a one-piece dress entirely here.
 bottom_name: short noun for a separate lower garment (e.g. Skirt, Shorts), otherwise null.
 bottomwear: separate lower garment from waist to hem only. Use null for a one-piece dress.
@@ -270,7 +270,7 @@ def _tachie_body(answer, profile, transparent):
          " with sleeves and hands, reconstructed under overlapping strands with no attached hair", "arms", role="part")
     top = phrase("top_name").title() or "Topwear"
     bottom = phrase("bottom_name").title() or "Bottomwear"
-    slot(top, f"Central {top.lower()} with neck and attached trim, " +
+    slot(top, f"Central {top.lower()} with full neck up to the jaw and attached trim, " +
          ("excluding sleeves and lower garments" if classic else "continuous behind hair, without arms"),
          "torso", role="part")
     if phrase("bottomwear"):
@@ -371,7 +371,7 @@ def _group_parts(layers, stage):
         key = " ".join(re.findall(r"[a-z0-9]+", name.lower()))
         if stage == "head":
             layer["name"] = _PORTRAIT_NAMES.get(key, layer["name"])
-            if key in ("discard", "neck and clothing", "neck and shoulders", "shoulders", "neck"):
+            if key in ("discard", "shoulders", "clothing", "clothing and shoulders") or re.match(r"^neck\b", key):
                 layer["role"] = "discard"
         paired = layer.pop("paired")
         pair = _pair_key(key, layer["description"].lower(), paired) if layer["role"] == "part" else None
@@ -499,25 +499,25 @@ def _ensure_pairs(plan):
             layer["description"] = prefix + caption[:1024 - len(prefix)]
 
 
-_TOP = re.compile(r"\b(blouse|shirt|jacket|dress|topwear|top|uniform|sweater)\b", re.I)
+_TOP = re.compile(r"\b(blouse|shirt|jacket|dress|topwear|top|uniform|sweater|hoodie|bodice|coat|tunic|vest|torso)\b", re.I)
 _BOW = re.compile(r"\b(bow(?: tie)?|necktie|tie|ribbon)\b", re.I)
 
 
 def _detail_rules(parent):
     name = parent.casefold()
+    clothing = ("For clothing, separate visible independently movable elements such as folded collars, "
+                "bows, ties, hanging ribbons, pendants, flaps and loose straps. Name each by its actual type. "
+                "Keep tiny buttons, seams, prints, piping, zippers and fabric folds on their host fabric. "
+                "Do not invent accessories or split a continuous garment into panels. ")
     if name == "arms, sleeves and hands":
         return ("For visible articulated arms use three entries in order: Upper Arms and Sleeves "
                 "(shoulders through elbows including short cuffs), Forearms (elbows to wrists), "
                 "Hands (wrists through fingertips). Describe both sides together for each pair. "
-                "Keep long sleeves on the segment they cover. Omit invisible parts.")
+                "Keep long sleeves on the segment they cover. Omit invisible parts. " + clothing)
     if name == "legs and footwear":
         return ("Use Legs for the complete legs down to the ankles. Include both sides in this entry. "
-                "Use a second entry Shoes for both complete shoes including laces and soles if visible.")
-    if _TOP.search(name):
-        return (f"If a separate chest bow, necktie or ribbon is visible, isolate it FIRST as Bow or Tie. "
-                f"Then use {parent} for the entire garment from neckline to bottom hem including the neck, "
-                "collar and buttons, continuous fabric under any decoration. No separate neck or trim.")
-    return f"For a single continuous garment keep one layer named {parent}. Do not separate folds or seams."
+                "Use a second entry Shoes for both complete shoes including laces and soles if visible. " + clothing)
+    return clothing + f"Keep the base named {parent}. Return just that layer if nothing moves separately."
 
 
 def _detail_slots(plan, parent):
@@ -562,9 +562,69 @@ def _detail_slots(plan, parent):
     return plan
 
 
+_INVENTORY = """Inspect the image for Live2D layer separation. Return one JSON object, no Markdown.
+Include every key below. Use null for absent or completely hidden items. Use a descriptive English
+sentence per visible part: actual color, shape, location, distinctive shading and details.
+Use a short phrase per key. Use the viewer's left and right. Check each side independently.
+extras: array of {"name":"...","description":"...","paired":false} for other moving elements
+in front-to-back order. Use [] when none. Do not duplicate any named field."""
+_FACE_FIELDS = """This cutout is the isolated underlying head without hair or facial features.
+face: skin color, outline from forehead through jaw, chin shape and shading. Exclude neck and ears.
+ears: look for protruding ears beside the cheeks. Describe both together with inner folds and rim color.
+If only one is visible, specify the side. neck: skin and shadow extending below the chin.
+Use extras: []. Do not describe any other features."""
+_TOP_FIELDS = """collar: folded fabric around the opening, including both lapels and trim. Check for a
+sailor collar, even if partly covered by a tie. Use null for a simple neckline.
+garment: central fabric ONLY from shoulders to bottom hem, include small buttons, seams, prints
+and fabric folds. Describe its color, silhouette and fasteners. Exclude collar, ornaments and skin.
+neck: actual skin tone and shape of the exposed skin between the collar edges, even if only collarbones are visible.
+Use extras for all visible independently moving decorations including a bow with its tails, tie,
+pendant, loose strap, hanging ribbons or flaps. Do not list fixed tiny details as extras."""
+
+
+def _inventory_plan(data, parent):
+    slots = data.get("extras") or []
+    if not isinstance(slots, list) or not all(isinstance(item, dict) for item in slots):
+        raise ValueError("Supply extras as an array of named parts.")
+    slots = [item for item in slots if not re.fullmatch(
+        r"(?:(?:small|tiny|fixed) )?(?:buttons?|seams?|stitching|prints?|piping|folds?)",
+        str(item.get("name")), re.I)]
+
+    def add(key, name, role="part"):
+        if key not in data:
+            raise ValueError(f"Supply the {key} field, using null if absent.")
+        text = _inventory_phrase(data[key])
+        if text and text.casefold() not in ("none", "null", "absent", "not visible"):
+            slots.append(dict(name=name, role=role, description=text + "."))
+
+    if parent == _BASE:
+        slots.clear()
+        add("face", "Face Base")
+        if not slots:
+            raise ValueError("Describe the isolated face outline and skin.")
+        slots[0]["description"] += " Smooth continuous face oval only, down to the chin and jaw contour. No neck or ears."
+        add("ears", "Ears")
+        add("neck", "Neck")
+    else:
+        add("collar", "Collar")
+        add("garment", parent)
+        add("neck", "Neck")
+    plan = parse_plan(json.dumps(slots), "detail")
+    if parent == _BASE:
+        for layer in plan:
+            if layer["name"] == "Neck":
+                layer["role"] = "discard"
+    plan[-1]["description"] = "Empty transparent background."
+    return plan
+
+
 def _flow_plan(answer, stage, profile, transparent, parent=""):
     if profile and stage == "body":
         return _tachie_body(answer, profile, transparent)
+    if stage == "detail" and (parent == _BASE or _TOP.search(parent)):
+        data = _plan_json(answer)
+        if isinstance(data, dict):
+            return _inventory_plan(data, parent)
     plan = parse_plan(answer, stage, check_arms=True)
     return _detail_slots(plan, parent) if stage == "detail" else plan
 
@@ -592,7 +652,12 @@ def plan_layers(payload):
         clip = load_enhance_clip(resolve_enhance_clip_name())
         prompt = f"Plan this {stage} image. Parent: {parent}"
         rules = _TACHIE_RULES.get(profile, {}).get(stage, "")
-        if profile and stage == "body":
+        upper = stage == "detail" and _TOP.search(parent)
+        face_base = stage == "detail" and parent == _BASE
+        if upper or face_base:
+            system = "\n".join((_INVENTORY, _TOP_FIELDS if upper else _FACE_FIELDS, rules))
+            prompt = f"Return a visual inventory of this {parent} using the supplied keys."
+        elif profile and stage == "body":
             system = "\n".join([_BODY_INVENTORY, *_TACHIE_RULES[profile].values()])
             prompt = "Return the visual inventory of this standing character as one JSON object."
         else:
@@ -614,21 +679,28 @@ def plan_layers(payload):
             if stage == "detail" and parent.casefold() == "legs and footwear":
                 rules = ("For each named side describe only that leg from thigh to ankle on the viewer's "
                          "specified side. Shoes belong to the footwear layer only.")
-            if stage == "detail" and _TOP.search(parent) and _BOW.fullmatch(plan[0]["name"]):
-                rules = ("Caption the entire neck ornament including the connecting strips along the collar. "
-                         "For the underlying garment describe its neckline, collar, fasteners and hem only. "
-                         "Never mention the ornament or its color in the garment caption.")
-            _describe_layers(clip, rgb, plan, stage, transparent, rules)
-            if stage == "detail" and _TOP.search(parent) and _BOW.fullmatch(plan[0]["name"]):
-                ornament = plan[0]
-                ornament["description"] = (ornament["description"][:900].rstrip(". ") +
-                                            ". Include all matching ribbon strips up to the collar on both sides of the knot.")
-                for layer in plan[1:-1]:
-                    if _TOP.search(layer["name"]):
-                        layer["description"] = (
-                            layer["description"][:860].rstrip(". ") +
-                            ". Entire garment including neck and bottom hem. Continuous fabric under the knot, "
-                            "with clean collar edges and no ribbon."
-                        )
+            if not upper and not face_base:
+                _describe_layers(clip, rgb, plan, stage, transparent, rules)
+            if upper:
+                for layer in plan:
+                    if layer["name"] == "Neck":
+                        layer["description"] = (layer["description"][:800].rstrip(". ") +
+                                                ". Skin only, from behind the chin down to the bottom of the neckline, "
+                                                "with the jaw shadow above and both collarbones below. "
+                                                "Continuous skin behind the collar. No fabric.")
+                    elif layer["name"] == parent:
+                        layer["description"] = (layer["description"][:860].rstrip(". ") +
+                                                ". Fabric only from shoulders down to the complete bottom hem. "
+                                                "Empty neckline between both shoulder panels.")
+                    elif layer["name"] == "Collar":
+                        layer["description"] += " Both folded edges around the neck opening with matching trim."
+                    elif _BOW.fullmatch(layer["name"]):
+                        layer["description"] = (layer["description"][:900].rstrip(". ") +
+                                                ". Include matching strips up to the collar and hanging ends.")
+                if payload.get("head_guide") and any(p["name"] == "Neck" for p in plan):
+                    if len(plan) >= 16:
+                        raise ValueError("Leave one layer for the head above the neck.")
+                    plan.insert(0, dict(name="Head", role="discard", description=(
+                        "Complete head above the jaw, including the face, ears and all hair down to the tips.")))
             _ensure_pairs(plan)
         return {"layers": plan}

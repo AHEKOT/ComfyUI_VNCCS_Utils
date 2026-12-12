@@ -12,10 +12,27 @@ description: >
 Work in the user's intended canvas. A request to draw in UniCanvas calls for a
 native editing or generation operation in that canvas.
 
-## Choose the tool
+## Connect to UniCanvas
 
-The table uses short names. For example, `paint` refers to `unicanvas_paint`,
-registered in Codex as `mcp__unicanvas__unicanvas_paint`.
+Use the tools exposed by the connected MCP client. Both addresses reach
+the same UniCanvas sessions. Use one connection per task.
+
+| Streamable HTTP path | Session discovery with `{}` | Canvas tools |
+| --- | --- | --- |
+| `/vnccs/mcp` | `vnccs_sessions` | `unicanvas_*` |
+| `/vnccs/unicanvas/mcp` (legacy) | `unicanvas_sessions` | `unicanvas_*` |
+
+Below, `sessions` means the discovery tool for that connection. All other
+short names use the `unicanvas_` prefix. For example, `paint` refers to
+`unicanvas_paint`. Codex may display it as `mcp__vnccs__unicanvas_paint`
+depending on the configured server name. `unicanvas_models` works without
+an open editor.
+
+If the tools are missing or access fails, check **Settings → VNCCS → MCP**
+in the intended ComfyUI instance. Use **Enable** and **Connection config…**
+to set up the client, then reconnect. Keep the bearer token out of chat.
+
+## Choose the tool
 
 | User intent | UniCanvas MCP route |
 | --- | --- |
@@ -57,10 +74,11 @@ verify the [mask coverage and opacity](references/editor.md#generation-masks).
 
 ## Open, edit, and verify
 
-1. Call `sessions` and pick the intended editor with `ready: true`. Use its full
-   `session_id`. Distinguish standalone tabs from node editors. Use the single
-   matching editor when clear. If several match, ask which canvas. If none are
-   open, ask the user to open the intended UniCanvas editor.
+1. Call `sessions`. Filter `sessions[]` to `ready: true` and `mode` equal to
+   `node` or `standalone`. Match the requested canvas by `canvas_id`, `node_id`
+   or a read-only `inspect`. Multiple editors can share `foreground: true`.
+   Ask only if the target remains ambiguous or the intended editor needs
+   opening. Use its full `session_id`. Rediscover it after a disconnection.
 2. Call `inspect`. For visual edits, use the relevant `preview` and look at the
    returned image. Place strokes, masks, geometry, and bbox in world pixels using
    preview `bounds`. For an empty canvas, use `preview(target=bbox)` and
@@ -80,9 +98,8 @@ intermediate state.
 
 - For paint, geometry, layers, SAM, navigation, documents, and file formats, read
   [Editor operations](references/editor.md).
-- Before selecting or installing a model, generating an image, or preparing
-  Edit references, read the operating rules in [Models and AI](references/ai.md).
-  That reference also covers poses, enhancement, and decomposition.
+- Before model selection, downloads, generation, Edit references, poses,
+  enhancement, or decomposition, read [Models and AI](references/ai.md).
 
 Use the connected MCP server's actual schema and responses when they differ
 from these examples. Claim support only for operations exposed by the server.

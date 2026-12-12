@@ -15,9 +15,7 @@ completion, cancellation, or a confirmed error.
   with the correct family, loader, and installed assets for a custom
   model. If a linked VNCSS Config owns the selection, report where the
   user needs to set it. If the requested model is missing, offer to
-  install it. When the user accepts or has already requested installation,
-  queue the download, report that it has been queued, and return. Resume
-  the generation request on a later turn once the model is available.
+  install it. Queue downloads only when authorized.
 - `models(assets)` reports available model assets, text encoders, VAEs,
   LoRAs, loaders, samplers, schedulers, and `model_modules[].capabilities`.
   Check `tasks[].available`, inputs, outputs, `requires_source_image`,
@@ -25,25 +23,26 @@ completion, cancellation, or a confirmed error.
   Check installation separately. For example, MiniMax H3 can advertise
   `reference_to_video` with `available:false`. Its available tasks return
   images in that case.
-- `models(presets)` provides actual `preset_id` values, settings, and
-  installation state. Use `models(dependencies, generation_mode=…)` with
-  `preset_id` or custom selection details (`model_loader`, `model_name`,
-  `clip_name`, `vae_name`). Use `install_preset(preset_id)` or
-  `install_dependencies` with the same selection and exact returned
-  `download_keys` for authorized downloads. `install_preset` accepts
-  `kind: assets | turbo` and defaults to `assets`. `status` reports
-  progress by key. For the separate Qwen Turbo LoRA use
-  `qwen_turbo_status` / `install_qwen_turbo`. For Ming Image use
-  `decompose_assets` / `install_decompose`. Report download size when
-  available. Finish the install request once the server confirms the
-  download was queued. Check `status` when the user asks for progress
-  or returns to use the model. When the download has completed, call
-  `settings(refresh_models)`, verify availability, and apply the requested
-  model selection before generating.
+- Read `presets[].id` from `models(presets)` and pass it as `preset_id` to
+  `models(install_preset)` or `settings(select_preset)`. The install action
+  accepts `kind: assets | turbo` and defaults to `assets`.
+- For individual dependencies, call `models(dependencies)` with
+  `generation_mode` and either `preset_id` or the custom selection
+  (`model_loader`, `model_name`, `clip_name`, `vae_name`). Pass the same
+  selection to `models(install_dependencies)`. Build `download_keys` from
+  `assets[].download_key` for the requested missing, downloadable files.
+- Report sizes when available. A queued download is still pending.
+  If the user only wants to queue it, report the queue state. For an
+  installation or a dependent generation, follow `models(status)` by key
+  and recheck the catalog for installation or errors. For the separate
+  Qwen Turbo LoRA use `install_qwen_turbo` and `qwen_turbo_status`.
+  In an open editor, call `settings(refresh_models)` after installation
+  and verify the requested selection before generating.
 - `settings(get)` returns `family`, `preset_id`, `edit_model`,
   `config_linked`, and `settings/defaults/writable`. `select_preset`
-  requires a real preset ID. `turbo` toggles Turbo on
-  the active preset if supported. Use `update` with `generation_mode`
+  requires a real preset ID. `turbo` toggles the current state on supported
+  presets. Read it back before retrying an ambiguous call.
+  Use `update` with `generation_mode`
   (model family), `model_loader`, and installed assets for a custom
   selection. Changing family or loader can apply its defaults, so read back
   the settings before making additional changes.
@@ -67,12 +66,11 @@ completion, cancellation, or a confirmed error.
   rounding to one decimal. For **2.5 MP**, send `1.5811388300841898`.
   Follow the editor's legacy conversion for `1.3 MP` (`sqrt(1344/1024)`).
   In the graph node the numeric scale input already uses the MCP factor.
-- The default is `1.0` in the editor's units for most models. Preserve
-  the configured value when the user leaves it open. For **Qwen Image
-  2.1** (`qwen_image21`, including Turbo), the default target is
+- Preserve the configured scale when the user leaves it open. For **Qwen
+  Image 2.1** (`qwen_image21`, including Turbo), this skill targets
   **2.5 MP in standalone** and **2.5 in the graph node's scale field**.
-  Before the first attempt, raise a lower value to the default target
-  and tell the user. Apply an explicit user-specified target in the
+  Before the first attempt, raise a lower value to that target and tell
+  the user unless they specified a value. Apply an explicit target in the
   editor's units, including when the current value is higher. Check
   the value returned by `settings(update)` or `settings(get)` before
   starting `generation`. Report the effective value in the editor's
@@ -118,13 +116,17 @@ completion, cancellation, or a confirmed error.
   integration with the scene, consider [generating it on its own layer](#generate-a-separate-object).
 - Use `edit_references(get)` for Edit-model inputs. Check `supported`,
   `limit`, `use_layers_as_reference`, and `slots`. `set` replaces
-  the list. `append` adds to it. `remove(index)` removes a slot,
+  the list, even clearing it when `images` is omitted. Use `append`
+  to keep existing slots. `remove(index)` removes a slot,
   `move(index,to_index)` reorders it, and `clear` empties it. Each
   additional input can be an existing raster `layer_id`, a file accessible
   by `path` on the ComfyUI host, or the original client-local file as
   `name` + `data_url`. Follow [Source file transfer](editor.md#source-file-transfer).
   Use an existing `layer_id` when the supplied reference is already a layer.
   Use `edit_references` directly for a file supplied only as a reference.
+  Send at most four images per call within the model's slot limit.
+  UniCanvas fits references within 2048 px on the longest side. The
+  combined PNG data URLs of all slots must fit in 24 × 1024² characters.
 - When **Use Layers as Reference** is enabled
   (`use_layers_as_reference:true`), the current canvas content in the
   generation area is already supplied as the first reference in the
@@ -169,14 +171,15 @@ completion, cancellation, or a confirmed error.
    so. For an Edit model, finish the reference review before starting.
    Call `generation(start)` with the latest revision and keep its
    `job_id`. If submission is ambiguous, inspect status before attempting
-   another start.
+   another start. Use `inspect.generation` to recover the current job ID.
 2. Call `generation(status, job_id)` until `running:false` and check
    `stage` and `message` for the outcome. On a stop request, call
    `stop` for that job and wait for the lock to clear. Preparation
    already locks document edits. Navigation, preview, and status remain
    available. Available parameter changes apply to the next run.
 3. Call `inspect` and preview new candidate IDs with
-   `preview(target=staging, staging_id=…)`. `select` sets the active
+   `preview(target=staging, staging_id=…)`. Pass the chosen `staging_id`
+   explicitly for candidate actions. `select` sets the active
    candidate. `visibility` toggles it. `discard` removes one. `accept`
    places the specified candidate as a layer and clears all others.
    Keep the candidates staged when the user asks to see options or
@@ -246,26 +249,50 @@ call for inpainting in the scene instead.
   `hm-mkl-hm`, or `reinhard_lab_gpu`. `strength` is 0–10.
   `auto_name` derives a raster layer name from its contents.
   Use `layer(update, name=…)` for an exact requested name.
-- **Ming Image.** Preview a nonempty source raster with
-  `preview(target=layer, layer_id=…)`. Choose a layer other than the
-  panorama base. Ask for the count if the user has neither specified a
-  number nor enumerated the layers. `models(decompose_assets)` reports
-  `max_layers` (up to 16 in the current schema) and `missing_nodes`.
-  Report missing nodes as a dependency. Prepare exactly `layer_count`
-  English `{name, description}` objects ordered front to back.
-  Preserve user-specified instructions and add only visible details.
-  Send `decompose_layers(start, layer_id, layer_count, layers, revision)`
-  using the source preview's revision.
-- If `selection_required` names roles, ask the user to choose a variant
-  for each one and show installed state and sizes from the catalog.
-  Pass the selected `model` and `encoder`. If the selected pair needs
-  downloads, use `models(install_decompose, model, encoder)` once
-  authorized. The server selects the VAE. Report the queued download
-  and return without waiting for it. When the user returns to decompose
-  the image, verify the assets, refresh the preview, and start the job.
-  Use `decompose_layers(status | stop, job_id)` for follow-through.
-  On success the layers are placed automatically and `status` returns
-  `layer_ids`.
+
+### Decompose a raster with Ming Image
+
+1. Check `models(decompose_assets)` for `missing_nodes`, `max_layers` and
+   installed variants. Report missing ComfyUI nodes before attempting a
+   download. Preview a nonempty raster other than the panorama base with
+   `preview(target=layer, layer_id=…)`. Inspect the returned image.
+2. Use the requested count or count the enumerated layers. Ask if neither
+   is given. Supply exactly `layer_count` entries (1–16, respecting
+   `max_layers`) from front to back. Each entry has only an English
+   `name` (1–160 characters) and `description` (1–1024). Preserve the
+   user's instructions and ground each description in visible details.
+3. Call `decompose_layers(start)` with the source preview's `revision`.
+   Pass any variants already chosen by the user. A response containing
+   `selection_required` and `missing_assets` means no job started, even
+   if one of those fields is empty.
+   - For unresolved roles in `selection_required`, show available options,
+     installed state and sizes. Ask for the missing choices. Valid `model`
+     values are `int8_convrot` and `bf16`. The `encoder` also supports
+     `w4a8`. The server selects the VAE.
+   - If the chosen pair needs downloads, use
+     `models(install_decompose, model, encoder)` once authorized. Check
+     `models(status)` and confirm installation via `models(decompose_assets)`.
+     Refresh the layer preview and retry with the chosen variants and
+     fresh revision.
+4. Keep the returned `job_id`. Poll `decompose_layers(status, job_id)`
+   until finished. Use `decompose_layers(stop, job_id)` to cancel.
+   On success, UniCanvas hides the source raster and adds the new layers
+   above it in one undo step. Check `layer_ids` in the final status,
+   inspect their previews and verify the composite. There is no staging
+   acceptance step.
+
+Example for `unicanvas_decompose_layers` with two visible elements
+
+```json
+{
+  "session_id": "SESSION_ID", "revision": 14, "action": "start",
+  "layer_id": "LAYER_ID", "layer_count": 2,
+  "layers": [
+    {"name": "Mug", "description": "Blue ceramic mug with a curved handle on the right."},
+    {"name": "Background", "description": "Pale wooden tabletop with horizontal grain."}
+  ]
+}
+```
 
 ## Pose Studio and PoseScript
 

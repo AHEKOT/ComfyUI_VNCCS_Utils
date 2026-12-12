@@ -1,7 +1,7 @@
 import { app } from "../../scripts/app.js";
-import { FlowStudio } from "./flow/studio.mjs?v=20261212-mcp";
-import { attachUniCanvasMcp } from "./unicanvas/mcp_editor.mjs?v=1796980200000";
-import { flowCommand } from "./flow/mcp.mjs?v=20261212-mcp";
+import { FlowStudio } from "./flow/studio.mjs?v=20261212-neck";
+import { attachVnccsMcp } from "./shared/mcp.mjs";
+import { flowCommand } from "./flow/mcp.mjs?v=20261212-neck";
 
 const minimum = [1020, 900];
 
@@ -21,8 +21,7 @@ app.registerExtension({
             if (field.element) field.element.style.display = "none";
             this.flowStudio = new FlowStudio(this, field);
             const studio = this.flowStudio;
-            studio.flowCommand = args => flowCommand(studio, args);
-            studio.detachMcp = attachUniCanvasMcp(studio);
+            studio.detachMcp = attachVnccsMcp(studio, "flow", flowCommand);
             const widget = this.addDOMWidget("flow_ui", "ui", this.flowStudio.container, {
                 serialize: false, hideOnZoom: false, getMinHeight: () => minimum[1] - 64,
             });

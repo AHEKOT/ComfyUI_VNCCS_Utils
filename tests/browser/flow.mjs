@@ -343,12 +343,15 @@ try{
     await idle();
     await click("Result");
     assert.equal(await page.evaluate(()=>node.widgets[0].value),raw);
-    const flow=args=>page.evaluate(a=>studio.flowCommand(a),args);
+    const flow=args=>page.evaluate(async a=>{
+        const {flowCommand}=await import("/web/flow/mcp.mjs?v=20261212-vnccs");
+        return flowCommand(studio,"flow",a);
+    },args);
     const {revision,refs,complete}=await flow({action:"inspect"});
     assert.equal(complete,true);
     assert.match((await flow({action:"preview",stage:"result",max_side:256})).image,/^data:image\/png/);
     await assert.rejects(flow({action:"generate",stage:"body",revision:revision-1}),/Inspect again/);
-    await assert.rejects(flow({action:"analyze",stage:"head",revision}),/body or detail/);
+    await assert.rejects(flow({action:"analyze",stage:"portrait",revision}),/head, body or detail/);
     await flow({action:"generate",stage:"detail",parent:1,model:"standard",revision,layers:[
         {role:"part",name:"Jacket",description:"Entire jacket."},
         {role:"background",name:"Background",description:"Transparent."},
@@ -357,6 +360,14 @@ try{
     const updated=await flow({action:"inspect"});
     assert.equal(updated.layers.detail_1[0].name,"Jacket");
     for(const key of ["body","head","detail_2"])assert.equal(updated.refs[key],refs[key]);
+    await flow({action:"generate",stage:"head",revision:updated.revision,layers:[
+        {role:"part",name:"Portrait",description:"Face only."},
+        {role:"background",name:"Background",description:"Transparent."},
+    ]});
+    await idle();
+    const recut=await flow({action:"inspect"});
+    assert.notEqual(recut.refs.head,updated.refs.head);
+    for(const key of ["portrait","body","detail_1","detail_2"])assert.equal(recut.refs[key],updated.refs[key]);
     await page.evaluate(()=>node.onRemoved());
     assert.deepEqual(errors,[]);
 }catch(error){

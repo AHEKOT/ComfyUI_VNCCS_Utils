@@ -3,12 +3,12 @@
 import asyncio
 from aiohttp import web
 
-from .unicanvas_mcp_stdio import build_server
+from .vnccs_mcp_stdio import build_server
 
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 
 
-async def handle_mcp_http(request, execute_tool, body_limit):
+async def handle_mcp_http(request, execute_tool, body_limit, *, legacy=False):
     if request.content_length is not None and request.content_length > body_limit:
         raise web.HTTPRequestEntityTooLarge(max_size=body_limit, actual_size=request.content_length)
     body = bytearray()
@@ -18,7 +18,7 @@ async def handle_mcp_http(request, execute_tool, body_limit):
             raise web.HTTPRequestEntityTooLarge(max_size=body_limit, actual_size=len(body))
 
     local = request.transport.get_extra_info("sockname")
-    server = build_server(execute_tool)
+    server = build_server(execute_tool, legacy=legacy)
     manager = StreamableHTTPSessionManager(server, stateless=True, json_response=True, max_request_body_size=body_limit)
     scope = {
         "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},

@@ -1,16 +1,17 @@
 # UniCanvas MCP editor operations
 
-Tool names below are suffixes of `unicanvas_*`. Canvas calls need the full
-`session_id`. Pass the latest `revision` with writes. `sessions` and `models`
-can run without an editor session.
+Use [session discovery](../SKILL.md#connect-to-unicanvas) first. Canvas
+tools use the `unicanvas_` prefix and the full `session_id`. Replace example
+IDs, coordinates and revisions with values from the current editor.
 
 ## Navigation and coordinates
 
-- `sessions()` returns `mode`, `node_id`, `canvas_id`, `ready`,
-  `foreground`, and `session_id`. `inspect` returns the canvas bounds, bbox,
+- Read `session_id` from the selected entry in `sessions[]`.
+  `inspect` returns the canvas bounds, bbox,
   ordered layers and their IDs and types, the active layer, history, transform
-  draft, staging, SAM, panorama, and job state. Use the ID for the specific
-  editor, canvas, layer, or candidate the call expects.
+  draft, staging, SAM, panorama, and job state. Use `layers[].id` as
+  `layer_id` and `staging[].id` as `staging_id`. Pass the latest `revision`
+  with writes.
 - Preview targets include `bbox` for the generation area, `composite` for the
   visible artwork without masks, `layer` with `layer_id`, `mask` for visible
   generation masks, `sam` for a segmentation result, `staging` with
@@ -20,6 +21,10 @@ can run without an editor session.
   `region: {x,y,width,height}` to `bbox`, `composite`, `layer`, or `mask`.
   The current SAM implementation returns its own crop bounds. Reference
   previews have no world coordinates.
+- `layer` shows the pixels in isolation, even for a hidden layer, with
+  layer opacity set to 1 and normal blending. To check effective coverage,
+  compare `mask` (all visible masks at their current opacities) and `bbox`
+  over the same region. Both default to the generation rectangle.
 - Convert a point from the returned image using each axis independently.
   `worldX = bounds.x + px * bounds.width / width` and
   `worldY = bounds.y + py * bounds.height / height`. Here `width` and
@@ -33,6 +38,12 @@ can run without an editor session.
   during panorama mode or active staging. `view(camera)` takes panorama
   `yaw/pitch/roll/fov` in degrees. `reset_camera` resets an existing
   panorama camera.
+
+Example for `unicanvas_view` using a nested world rectangle
+
+```json
+{"session_id":"SESSION_ID","revision":12,"action":"bbox","bbox":{"x":-64,"y":32,"width":768,"height":512}}
+```
 
 ## Layers, painting, and selection
 
@@ -49,7 +60,8 @@ can run without an editor session.
   layers in the canvas. Use `export` directly to get a PNG. Deleting the
   panorama base with `layer(delete, confirm=true)` removes the entire
   current panorama.
-- `paint` records one undo step per call. `brush` and `eraser` take one
+- `paint` records one undo step per call. Supply `points` as an array of
+  `{"x":120,"y":80}` objects in world pixels. `brush` and `eraser` take one
   point for a dab or up to 512 ordered points for one continuous stroke.
   Set `size` (1–220), raster `color` in `#RRGGBB`, and `opacity` and
   `hardness` (0–1) when the result depends on them. Send separate strokes
@@ -63,14 +75,17 @@ can run without an editor session.
   ID. Use `subtract:true` to subtract a shape or lasso area, or
   `eraser` to erase with a stroke. Verify masks with `preview(mask)`.
 - `sam(points)` replaces the prompt points on the chosen unlocked raster.
-  Points must be inside the layer. Use `label: 1` for foreground to keep
+  Supply up to 128 points inside the layer, each with `x`, `y`, and
+  `label`. Use `label: 1` for foreground to keep
   and `label: 0` for areas to exclude. At least one positive point is
   required. `sam(segment)` uses the current SAM model or an explicitly
   chosen `sam3` / `sam2_large`. Check `preview(sam)`, refine the points,
   and segment again if needed. `invert` reverses the mask.
   `undo_point` / `redo_point` edit the prompt history and `clear` resets
-  the current SAM state. `to_mask` writes to the chosen unlocked mask
-  layer and preserves the raster. `apply` changes the source raster's
+  the current SAM state. For `to_mask`, pass the destination mask's
+  `layer_id`. Omitting it targets the first unlocked mask. The selection
+  is painted over existing mask pixels and SAM is cleared. Use a fresh
+  mask for an isolated selection. `apply` changes the source raster's
   alpha to keep the selection. To retain an untouched original, segment a
   duplicate.
 
@@ -145,6 +160,12 @@ can run without an editor session.
 
 Apply this to `import`, `edit_references`, and `pose(character)`.
 
+- Pass source fields at the top level for `import`, inside `images[]`
+  for Edit uploads, and inside `reference` for a character. Use PNG,
+  JPEG or WebP. PSD (`image/vnd.adobe.photoshop`) is for `import` only.
+  Allow up to 12 MiB per file and 20 MiB per MCP request including
+  Base64 and JSON. For several large references, use separate `append`
+  calls within the model's slot and total reference limits.
 - Use `path` only for a file known to be accessible on the ComfyUI host.
   A file accessible to Codex or the user's browser can be on a different
   machine. With a remote ComfyUI connection, a client-local attachment is
@@ -177,7 +198,7 @@ Apply this to `import`, `edit_references`, and `pose(character)`.
   path in ComfyUI's output directory. `export(format=psd)` triggers
   a browser download of rasterized image layers. Generation masks and
   editable pose rigs are outside that export format. The MCP reports
-  the browser download destination without a local filesystem path.
+  `destination: "browser_download"` without a local filesystem path.
 - `document(list)` returns the catalog and active canvas. `save` saves
   the current document. `create` creates a separate canvas and preserves
   the previous one. Use a `canvas_id` from the catalog for `open`,

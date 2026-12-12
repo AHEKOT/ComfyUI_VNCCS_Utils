@@ -2,7 +2,7 @@ import { creatorTools, attributes, resolutionControl, mountStyles } from "./crea
 import { enableUniCanvasGraphNavigationForwarding } from "../vnccs_unicanvas.js";
 import { installCustomSelects } from "../shared/custom_select.mjs?v=20261104-scaled-menu";
 import { captureFrames, creatorMannequin, portraitFraming } from "./pose.mjs?v=20261212-creator";
-import { assemble, extractParts, fitImage, labelLegs, psdDocument } from "./layers.mjs?v=20261212-guide";
+import { assemble, extractParts, faceBase, fitImage, labelLegs, portraitParts, psdDocument, upperBody } from "./layers.mjs?v=20261212-neck";
 import { catalog, draw, modelOptions, modes, request, loadPixels, ming, newId, separate,
     sizes, sourceImage, spriteCatalog, storePixels, uc } from "./runtime.mjs?v=20261212-flow-guide";
 import { layout, icon } from "./layout.mjs?v=20261212-layer-grid";
@@ -301,7 +301,14 @@ export class FlowStudio {
         const state = this.state;
         const chain = ["source", "frames", "full", "portrait", "head", "body"];
         const index = chain.indexOf(key);
-        if (index >= 0) {
+        // Replacing the portrait layers only changes their registration in the final composite.
+        // Body and its details come from the full pose and remain valid.
+        if (key === "head" && this.media.body) {
+            const guide = this.media.body.findIndex(p => p.role === "head");
+            delete state.refs["detail_" + guide];
+            delete this.media["detail_" + guide];
+            for (const plans of Object.values(state.plans.detail || {})) delete plans[guide];
+        } else if (index >= 0 && key !== "head") {
             for (const name of Object.keys(state.refs)) {
                 if (chain.indexOf(name) > index || name.startsWith("detail_")) {
                     delete state.refs[name];
@@ -657,7 +664,13 @@ export class FlowStudio {
 
     inputs(page) {
         const m = this.media;
-        if (page === 5) return m.body.map((part, index) => ({ ...part, index })).filter(p => p.role === "part");
+        if (page === 5) {
+            // Refine only the portrait base, in its own pixel coordinates. The other
+            // portrait layers have already been successfully separated.
+            const base = m.head.find(p => p.name === faceBase);
+            return m.body.map((part, index) => ({ ...(part.role === "head" ? base : part), index }))
+                .filter(p => p.role === "part");
+        }
         return [{ ...(page === 3 ? m.portrait : m.full), index: 0, name: page === 3 ? "Portrait" : "Full body" }];
     }
 
@@ -861,7 +874,9 @@ export class FlowStudio {
     }
 
     requestPlan(debug_id, stage, tachie, parent, signal) {
-        return request("flow/plan", { debug_id, stage, tachie, parent: parent.name, image: parent.image }, signal);
+        const headGuide = stage === "detail" && this.media.body.some(p => p.role === "head");
+        return request("flow/plan", { debug_id, stage, tachie, parent: parent.name, image: parent.image,
+            head_guide: headGuide }, signal);
     }
 
     async runSeparation(job, page, inputs, plans, profile, onStatus) {
@@ -881,8 +896,12 @@ export class FlowStudio {
             const intact = page === 5 && specs.length === 2 && specs[0].role === "part" &&
                 !specs[0].split && specs[1].role === "background" && specs[0].name === parent.name;
             if (!intact) selection ??= await ming(job, profile, { onStatus });
+            const guide = page === 5 && specs.some(p => p.role === "discard" && p.name === "Head")
+                && this.media.body.find(p => p.role === "head");
+            const input = guide ? await upperBody(parent, guide, uc.loadImage) : parent;
+            job.signal.throwIfAborted();
             const { parts, skipped } = intact ? { parts: [parent], skipped: [] }
-                : await separate(job, selection, parent, specs, label, key);
+                : await separate(job, selection, input, specs, label, key);
             empty.push(...skipped.map(name => page === 5 ? parent.name + " / " + name : name));
             if (page === 5) {
                 labelLegs(parts);
@@ -954,7 +973,7 @@ export class FlowStudio {
             const column = element("div", "column");
             const top = element("div", "parent");
             const children = page !== 5 ? [] : composition?.groups[i].layers ||
-                (parent.role === "head" ? m.head : m["detail_" + i]) || [];
+                (parent.role === "head" ? portraitParts(m.head, m["detail_" + i]) : m["detail_" + i]) || [];
             const guide = page === 4 && parent.role === "head";
             const tile = this.tile(parent, String(i), guide ? "Guide" : children.length);
             top.append(tile);

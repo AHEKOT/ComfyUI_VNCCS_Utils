@@ -1,4 +1,4 @@
-"""UniCanvas MCP setup is local, explicit and persistent."""
+"""VNCCS MCP setup is local, explicit and persistent."""
 
 import asyncio
 import json
@@ -14,24 +14,25 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from tests.helpers.backend_package import service_package
 
 
-bridge = service_package("_unicanvas_mcp_test")("api.unicanvas_mcp")
+bridge = service_package("_vnccs_mcp_test")("api.vnccs_mcp")
 ORIGIN = "http://127.0.0.1:8188"
 
 
-def test_flow_discovery_and_agent_plan_handoff():
+@pytest.mark.parametrize("tool", ["vnccs_flow", "unicanvas_flow"])
+def test_flow_discovery_and_agent_plan_handoff(tool):
     pytest.importorskip("mcp")
-    studio = service_package("_flow_mcp_tool_test")("api.unicanvas_mcp_stdio")
+    studio = service_package("_flow_mcp_tool_test")("api.vnccs_mcp_stdio")
     editor = {"id": "7", "mode": "flow", "node_id": 26, "ready": True}
     assert bridge._session_snapshot([editor])[0]["mode"] == "flow"
     args = {"session_id": "browser/7", "revision": 2, "action": "generate", "stage": "detail", "parent": 1,
             "layers": [{"name": "Hands", "description": "Both gloves.", "role": "part", "split": "Hand"},
                        {"name": "Background", "description": "Transparent.", "role": "background"}]}
     execute = AsyncMock(return_value={"running": True})
-    result = asyncio.run(studio.call_tool("unicanvas_flow", args, execute))
+    result = asyncio.run(studio.call_tool(tool, args, execute))
     assert not result.isError
     execute.assert_awaited_once_with("flow", args)
     args["stage"] = "portrait"
-    assert asyncio.run(studio.call_tool("unicanvas_flow", args, execute)).isError
+    assert asyncio.run(studio.call_tool(tool, args, execute)).isError
     assert execute.await_count == 1
 
 
@@ -40,7 +41,7 @@ def test_decomposition_mcp_requires_start_arguments(required):
     from asyncio import run
 
     pytest.importorskip("mcp")
-    studio = service_package("_unicanvas_mcp_tool_test")("api.unicanvas_mcp_stdio")
+    studio = service_package("_vnccs_mcp_tool_test")("api.vnccs_mcp_stdio")
     arguments = {"session_id": "editor", "revision": 3, "action": "start", "layer_id": "source",
                  "layer_count": 1, "layers": [{"name": "Scarf", "description": "Visible red silk."}]}
     arguments.pop(required)
@@ -50,7 +51,7 @@ def test_decomposition_mcp_requires_start_arguments(required):
     execute_tool.assert_not_awaited()
 
 
-class TestUniCanvasMcpBridge(unittest.IsolatedAsyncioTestCase):
+class TestVnccsMcpBridge(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -65,7 +66,7 @@ class TestUniCanvasMcpBridge(unittest.IsolatedAsyncioTestCase):
 
     async def call(self, path, *, remote="127.0.0.1", data=None, **headers):
         method = "GET" if data is None else "POST"
-        request = make_mocked_request(method, f"/vnccs/unicanvas/mcp/{path}",
+        request = make_mocked_request(method, f"/vnccs/mcp/{path}",
                                       headers={"Host": "127.0.0.1:8188", **headers}).clone(remote=remote)
         if data is not None:
             request.json = AsyncMock(return_value=data)
@@ -89,7 +90,7 @@ class TestUniCanvasMcpBridge(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(connection.headers["Cache-Control"], "no-store")
         token = json.loads(self.path.read_text(encoding="utf-8"))["token"]
         self.assertGreaterEqual(len(token), 40)
-        self.assertEqual(config, {"url": ORIGIN + "/vnccs/unicanvas/mcp",
+        self.assertEqual(config, {"url": ORIGIN + "/vnccs/mcp",
                                   "headers": {"Authorization": "Bearer " + token}})
         if os.name != "nt":
             self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
@@ -119,7 +120,7 @@ class TestUniCanvasMcpBridge(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(json.loads(result.text)["enabled"])
         await self.call("settings", data={"action": "set_enabled", "enabled": True}, Origin=origin, **peer)
         connection = await self.call("settings", data={"action": "connection"}, Origin=origin, **peer)
-        self.assertEqual(json.loads(connection.text)["url"], origin + "/vnccs/unicanvas/mcp")
+        self.assertEqual(json.loads(connection.text)["url"], origin + "/vnccs/mcp")
 
     async def test_enabled_settings_from_the_old_launcher_get_a_local_token(self):
         self.path.write_text('{"enabled":true,"token":null}', encoding="utf-8")
@@ -138,7 +139,7 @@ class TestUniCanvasMcpBridge(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.path.exists())
 
 
-class TestUniCanvasMcpHttpHandoff(unittest.IsolatedAsyncioTestCase):
+class TestVnccsMcpHttpHandoff(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -152,7 +153,7 @@ class TestUniCanvasMcpHttpHandoff(unittest.IsolatedAsyncioTestCase):
         self.client = TestClient(TestServer(app))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
-        self.root = "/vnccs/unicanvas/mcp"
+        self.root = "/vnccs/mcp"
         self.origin = {"Origin": str(self.client.make_url("/")).rstrip("/")}
         self.agent = {"Authorization": "Bearer test-agent-token"}
         self.editor = {"id": "1", "mode": "standalone", "ready": True, "canvas_id": "test-canvas"}
@@ -165,6 +166,27 @@ class TestUniCanvasMcpHttpHandoff(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get(self.root + "/sessions", headers=self.agent)
         self.assertEqual(response.status, 200)
         return (await response.json())["sessions"]
+
+    async def test_legacy_and_vnccs_clients_share_sessions_and_auth(self):
+        pytest.importorskip("mcp")
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamable_http_client
+        from httpx import AsyncClient
+
+        await self.post_editor("poll", sessions=[self.editor, {"id": "2", "mode": "flow", "ready": True}])
+        expected = await self.discover()
+        for path, prefix in ((self.root, "vnccs"), ("/vnccs/unicanvas/mcp", "unicanvas")):
+            self.assertEqual((await self.client.get(path + "/sessions")).status, 401)
+            async with AsyncClient(headers=self.agent, trust_env=False) as http:
+                async with streamable_http_client(str(self.client.make_url(path)), http_client=http,
+                                                  terminate_on_close=False) as streams:
+                    async with ClientSession(*streams[:2]) as client:
+                        await client.initialize()
+                        names = {t.name for t in (await client.list_tools()).tools}
+                        self.assertIn(prefix + "_flow", names)
+                        self.assertIn("unicanvas_inspect", names)
+                        reply = await client.call_tool(prefix + "_sessions", {})
+                        self.assertEqual(reply.structuredContent["sessions"], expected)
 
     async def test_websocket_hands_off_to_http_and_a_command_is_delivered_once(self):
         async with self.client.ws_connect(self.root + "/editor", headers=self.origin) as socket:

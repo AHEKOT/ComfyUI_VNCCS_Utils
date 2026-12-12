@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 test("MCP rediscovers mounted and temporarily detached editors after status changes", async ({ page }) => {
   const origin = "http://mcp-discovery.test";
   const prefix = "/extensions/vnccs-utils/";
-  const root = "/vnccs/unicanvas/mcp";
+  const root = "/vnccs/mcp";
   let statusChecks = 0;
   let socket;
   let resolveReply;
@@ -68,12 +68,27 @@ test("MCP rediscovers mounted and temporarily detached editors after status chan
   await expect.poll(() => socket !== originalSocket, { timeout: 12000 }).toBe(true);
   expect(await page.evaluate(() => window.stalledMcpSocketClosed)).toBe(true);
   expect(await discover()).toEqual([expect.objectContaining({ id: "2", node_id: 41, ready: true })]);
+
+  await page.evaluate(async prefix => {
+    const { attachVnccsMcp } = await import(prefix + "shared/mcp.mjs");
+    const widget = { container: editor, node: { id: 52 } };
+    window.detachFlow = attachVnccsMcp(widget, "flow", (w, tool) => ({ node: w.node.id, tool }));
+  }, prefix);
+  expect(await discover()).toEqual([
+    expect.objectContaining({ id: "2", mode: "node" }),
+    expect.objectContaining({ id: "3", mode: "flow" }),
+  ]);
+  const answer = new Promise(resolve => { resolveReply = resolve; });
+  socket.send(JSON.stringify({ id: "flow-check", session: "3", tool: "flow", args: { action: "inspect" } }));
+  expect((await answer).result).toEqual({ node: 52, tool: "flow" });
+  await page.evaluate(() => detachFlow());
+  expect(await discover()).toEqual([expect.objectContaining({ id: "2", mode: "node" })]);
 });
 
 test("a reopened editor responds over HTTP when its WebSocket is silent", async ({ browser }) => {
   const origin = "http://mcp-handoff.test";
   const prefix = "/extensions/vnccs-utils/";
-  const root = "/vnccs/unicanvas/mcp";
+  const root = "/vnccs/mcp";
   const first = await browser.newContext();
   const next = await browser.newContext();
   try {

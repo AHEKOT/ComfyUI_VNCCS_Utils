@@ -1,4 +1,4 @@
-"""Opt-in transport from an MCP client to a live UniCanvas editor."""
+"""Opt-in transport from an MCP client to a live VNCCS editor."""
 
 import asyncio
 import hmac
@@ -10,11 +10,11 @@ from uuid import uuid4
 
 from aiohttp import WSMsgType, web
 
+from .mcp_tools import ENDPOINT, LEGACY_ENDPOINT, MODES
 from ..nodes.shared.request_body import limit_request_body
 from ..nodes.shared.user_config import get_vnccs_user_config_path, write_private_json
 
 
-_ROOT = "/vnccs/unicanvas/mcp"
 _MAX_BYTES = 20 * 1024 * 1024
 _TIMEOUT = 90
 _MAX_BROWSERS = 64
@@ -40,17 +40,17 @@ class _BrowserConnection:
 
 def _session_snapshot(items):
     if not isinstance(items, list) or len(items) > 128:
-        raise web.HTTPBadRequest(text="Invalid UniCanvas editor list.")
+        raise web.HTTPBadRequest(text="Invalid VNCCS editor list.")
     result = []
     for item in items:
         if (not isinstance(item, dict) or not isinstance(item.get("id"), str)
                 or not item["id"].isascii() or not item["id"].isdigit() or len(item["id"]) > 16
-                or item.get("mode") not in ("standalone", "node", "flow") or type(item.get("ready")) is not bool):
-            raise web.HTTPBadRequest(text="Invalid UniCanvas editor.")
+                or not isinstance(item.get("mode"), str) or item["mode"] not in MODES or type(item.get("ready")) is not bool):
+            raise web.HTTPBadRequest(text="Invalid VNCCS editor.")
         for key in ("canvas_id", "node_id"):
             value = item.get(key)
             if value is not None and type(value) is not int and (not isinstance(value, str) or len(value) > 128):
-                raise web.HTTPBadRequest(text="Invalid UniCanvas editor metadata.")
+                raise web.HTTPBadRequest(text="Invalid VNCCS editor metadata.")
         result.append({key: item.get(key) for key in ("id", "mode", "ready", "canvas_id", "node_id")}
                       | {"foreground": item.get("foreground") is True})
     return result
@@ -60,8 +60,13 @@ def _settings_path():
     try:
         from folder_paths import get_system_user_directory
     except ImportError:
-        return Path(get_vnccs_user_config_path()).with_name("vnccs_unicanvas_mcp.json")
-    return Path(get_system_user_directory("vnccs")) / "unicanvas_mcp.json"
+        path = Path(get_vnccs_user_config_path()).with_name("vnccs_mcp.json")
+        legacy = path.with_name("vnccs_unicanvas_mcp.json")
+    else:
+        path = Path(get_system_user_directory("vnccs")) / "mcp.json"
+        legacy = path.with_name("unicanvas_mcp.json")
+    # Existing stdio clients read this same file on every request.
+    return legacy if not path.exists() and legacy.exists() else path
 
 
 def _save_settings(path, enabled, token):
@@ -77,7 +82,7 @@ def _load_settings(path):
         return False, None
     if (not isinstance(settings, dict) or type(settings.get("enabled")) is not bool
             or (settings.get("token") is not None and not isinstance(settings["token"], str))):
-        raise ValueError("Invalid UniCanvas MCP settings.")
+        raise ValueError("Invalid VNCCS MCP settings.")
     active, token = settings["enabled"], settings.get("token")
     if active and not token:
         token = secrets.token_urlsafe(32)
@@ -85,7 +90,7 @@ def _load_settings(path):
     return active, token
 
 
-def register_unicanvas_mcp():
+def register_vnccs_mcp():
     try:
         from server import PromptServer
     except ImportError:
@@ -100,13 +105,13 @@ def register_routes(routes):
         settings_error = None
     except (OSError, ValueError):
         active, stored_token = False, None
-        settings_error = "Unable to read the saved UniCanvas MCP settings."
+        settings_error = "Unable to read the saved VNCCS MCP settings."
     settings_lock = asyncio.Lock()
     browsers = {}
 
     def require_browser(request):
         if request.headers.get("Origin") != f"{request.scheme}://{request.host}":
-            raise web.HTTPForbidden(text="Open UniCanvas from the ComfyUI page.")
+            raise web.HTTPForbidden(text="Open the editor from the ComfyUI page.")
 
     def current_token():
         return stored_token if active else None
@@ -114,10 +119,10 @@ def register_routes(routes):
     def require_agent(request):
         token = current_token()
         if not token:
-            raise web.HTTPForbidden(text="Enable the MCP server in Settings → VNCCS → UniCanvas.")
+            raise web.HTTPForbidden(text="Enable the MCP server in Settings → VNCCS → MCP.")
         header = request.headers.get("Authorization", "")
         if not hmac.compare_digest(header.encode(), f"Bearer {token}".encode()):
-            raise web.HTTPUnauthorized(text="Incorrect UniCanvas MCP token.")
+            raise web.HTTPUnauthorized(text="Incorrect VNCCS MCP token.")
 
     def disconnect(browser_id):
         browser = browsers.pop(browser_id, None)
@@ -135,7 +140,7 @@ def register_routes(routes):
 
     async def call(browser, message, timeout=_TIMEOUT):
         if len(browser.pending) >= 32:
-            raise web.HTTPServiceUnavailable(text="The UniCanvas editor has too many pending requests.")
+            raise web.HTTPServiceUnavailable(text="The VNCCS editor has too many pending requests.")
         request_id = uuid4().hex
         future = browser.pending[request_id] = asyncio.get_running_loop().create_future()
         try:
@@ -148,7 +153,7 @@ def register_routes(routes):
         except TimeoutError as exc:
             raise web.HTTPGatewayTimeout(text="Editor response timed out. Inspect the session before retrying a write.") from exc
         except ConnectionError as exc:
-            raise web.HTTPGone(text="The UniCanvas editor disconnected.") from exc
+            raise web.HTTPGone(text="The VNCCS editor disconnected.") from exc
         finally:
             browser.pending.pop(request_id, None)
             browser.outbox.pop(request_id, None)
@@ -157,7 +162,8 @@ def register_routes(routes):
             elif not future.cancelled():
                 future.exception()
 
-    @routes.get(f"{_ROOT}/enabled")
+    @routes.get(f"{LEGACY_ENDPOINT}/enabled")
+    @routes.get(f"{ENDPOINT}/enabled")
     async def enabled(request):
         return web.json_response({"enabled": bool(current_token()), "http_editor": True}, headers=_NO_STORE)
 
@@ -166,11 +172,13 @@ def register_routes(routes):
             raise web.HTTPInternalServerError(text=settings_error, headers=_NO_STORE)
         return {"enabled": bool(current_token()), "url": f"{request.scheme}://{request.host}"}
 
-    @routes.get(f"{_ROOT}/settings")
+    @routes.get(f"{LEGACY_ENDPOINT}/settings")
+    @routes.get(f"{ENDPOINT}/settings")
     async def get_settings(request):
         return web.json_response(settings_summary(request), headers=_NO_STORE)
 
-    @routes.post(f"{_ROOT}/settings")
+    @routes.post(f"{LEGACY_ENDPOINT}/settings")
+    @routes.post(f"{ENDPOINT}/settings")
     async def change_settings(request):
         nonlocal active, stored_token
         require_browser(request)
@@ -190,7 +198,7 @@ def register_routes(routes):
             if not token:
                 raise web.HTTPForbidden(text="Enable the MCP server first.", headers=_NO_STORE)
             return web.json_response({
-                "url": f"{request.scheme}://{request.host}{_ROOT}",
+                "url": f"{request.scheme}://{request.host}{ENDPOINT}",
                 "headers": {"Authorization": f"Bearer {token}"},
             }, headers=_NO_STORE)
 
@@ -204,7 +212,7 @@ def register_routes(routes):
             try:
                 await asyncio.to_thread(_save_settings, path, enabled_value, next_token)
             except OSError as exc:
-                raise web.HTTPInternalServerError(text="Could not save the UniCanvas MCP settings.", headers=_NO_STORE) from exc
+                raise web.HTTPInternalServerError(text="Could not save the VNCCS MCP settings.", headers=_NO_STORE) from exc
             active, stored_token = enabled_value, next_token
             if not active:
                 sockets = [browser.socket for browser in browsers.values() if browser.socket is not None]
@@ -214,7 +222,8 @@ def register_routes(routes):
                                      return_exceptions=True)
             return web.json_response(settings_summary(request), headers=_NO_STORE)
 
-    @routes.get(f"{_ROOT}/editor")
+    @routes.get(f"{LEGACY_ENDPOINT}/editor")
+    @routes.get(f"{ENDPOINT}/editor")
     async def editor(request):
         require_browser(request)
         if not current_token():
@@ -245,7 +254,8 @@ def register_routes(routes):
             disconnect(browser_id)
         return socket
 
-    @routes.post(f"{_ROOT}/editor/http")
+    @routes.post(f"{LEGACY_ENDPOINT}/editor/http")
+    @routes.post(f"{ENDPOINT}/editor/http")
     async def http_editor(request):
         require_browser(request)
         if not current_token():
@@ -306,7 +316,8 @@ def register_routes(routes):
         result.sort(key=lambda item: (item.get("ready") is True, item.get("foreground") is True), reverse=True)
         return {"sessions": result}
 
-    @routes.get(f"{_ROOT}/sessions")
+    @routes.get(f"{LEGACY_ENDPOINT}/sessions")
+    @routes.get(f"{ENDPOINT}/sessions")
     async def sessions(request):
         require_agent(request)
         return web.json_response(await connected_sessions(), headers=_NO_STORE)
@@ -319,7 +330,8 @@ def register_routes(routes):
         reply = await call(browser, {"session": session, "tool": tool, "args": arguments})
         return {key: reply[key] for key in ("result", "error") if key in reply}
 
-    @routes.post(f"{_ROOT}/command")
+    @routes.post(f"{LEGACY_ENDPOINT}/command")
+    @routes.post(f"{ENDPOINT}/command")
     async def command(request):
         require_agent(request)
         bounded = await limit_request_body(request, _MAX_BYTES)
@@ -337,25 +349,26 @@ def register_routes(routes):
         require_agent(request)
         return web.json_response(await editor_command(browser_id, session, tool, arguments))
 
-    @routes.route("*", _ROOT)
+    @routes.route("*", LEGACY_ENDPOINT)
+    @routes.route("*", ENDPOINT)
     async def streamable_mcp(request):
         require_agent(request)
         origin = request.headers.get("Origin")
         if origin is not None and origin != f"{request.scheme}://{request.host}":
             raise web.HTTPForbidden(text="Origin does not match ComfyUI.")
         try:
-            from .unicanvas_mcp_http import handle_mcp_http
-            from .unicanvas_mcp_stdio import editor_arguments
+            from .vnccs_mcp_http import handle_mcp_http
+            from .vnccs_mcp_stdio import COMMANDS, editor_arguments
         except ImportError as exc:
-            raise web.HTTPServiceUnavailable(text="Install the UniCanvas MCP dependency in ComfyUI's Python.") from exc
+            raise web.HTTPServiceUnavailable(text="Install the VNCCS MCP dependency in ComfyUI's Python.") from exc
 
         async def execute_tool(name, arguments):
             require_agent(request)
             if name == "sessions":
                 return await connected_sessions()
-            if name == "models":
-                from ..nodes.unicanvas.routes import run_mcp_model_action
-                return run_mcp_model_action(arguments)
+            handler = COMMANDS[name].handler
+            if handler:
+                return handler(arguments)
             try:
                 browser_id, session = arguments.pop("session_id").split("/", 1)
                 prepared = await asyncio.to_thread(editor_arguments, name, arguments)
@@ -367,4 +380,4 @@ def register_routes(routes):
                 raise ValueError(reply["error"])
             return reply["result"]
 
-        return await handle_mcp_http(request, execute_tool, _MAX_BYTES)
+        return await handle_mcp_http(request, execute_tool, _MAX_BYTES, legacy=request.path == LEGACY_ENDPOINT)

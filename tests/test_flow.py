@@ -67,6 +67,24 @@ def test_structured_or_long_arm_descriptions_stay_in_the_body_plan(arms):
         assert "Both arms" in caption and "White sleeve" in caption and "gold trim" in caption
 
 
+def test_portrait_ears_and_upper_garment_are_independent():
+    from _flow_test.flow import _flow_plan
+
+    face = dict(face="Round peach face", ears="Both ears with small rims", neck="Slender neck")
+    for model in ("", "turbo", "turbo_v2"):
+        plan = _flow_plan(json.dumps(face), "detail", model, True, "Head (Source Base)")
+        assert [p["name"] for p in plan if p["role"] == "part"] == ["Face Base", "Ears"]
+        assert plan[1]["split"] == "Ear"
+        assert plan[2]["role"] == "discard"
+    top = dict(extras=[layer("Pendant"), layer("Small buttons")], collar="Folded lapels", garment="Linen with small buttons",
+               neck="Exposed skin")
+    plan = _flow_plan(json.dumps(top), "detail", "", True, "Blouse")
+    assert [p["name"] for p in plan] == ["Pendant", "Collar", "Blouse", "Neck", "Background"]
+    top.update(extras=[], collar=None, neck=None)
+    assert [p["name"] for p in _flow_plan(json.dumps(top), "detail", "", True, "Blouse")] == [
+        "Blouse", "Background"]
+
+
 def test_detail_slots_keep_bow_in_blouse_and_leg_sides_out_of_footwear():
     from _flow_test.flow import _flow_plan
 

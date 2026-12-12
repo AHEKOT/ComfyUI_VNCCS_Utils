@@ -1,5 +1,5 @@
-import { mingProfile } from "./studio.mjs?v=20261212-mcp";
-import { surface } from "./layers.mjs?v=20261212-guide";
+import { mingProfile } from "./studio.mjs?v=20261212-neck";
+import { surface } from "./layers.mjs?v=20261212-neck";
 import { uc } from "./runtime.mjs?v=20261212-flow-guide";
 
 function inspect(w) {
@@ -49,7 +49,8 @@ function validate(layers, body) {
         throw new Error("Review the layer plan. Body needs an alignment head and all plans need a final background.");
 }
 
-export async function flowCommand(w, a) {
+export async function flowCommand(w, tool, a) {
+    if (tool !== "flow") throw new Error("Use the Flow tool for this editor.");
     if (w._isRestoring || !w.state) throw new Error("Flow is not ready.");
     if (a.action === "inspect") return inspect(w);
     if (a.action === "preview") return preview(w, a);
@@ -64,10 +65,10 @@ export async function flowCommand(w, a) {
         void w.perform(job => w.savePsd(job));
         return inspect(w);
     }
-    const key = a.stage, page = key === "body" ? 4 : key === "detail" ? 5 : 0;
+    const key = a.stage, page = key === "head" ? 3 : key === "body" ? 4 : key === "detail" ? 5 : 0;
     if (!page || !w.available(page) || !["analyze", "generate"].includes(a.action))
-        throw new Error("Choose an available body or detail operation.");
-    const parent = w.inputs(page).find(p => p.index === (page === 4 ? 0 : a.parent));
+        throw new Error("Choose an available head, body or detail operation.");
+    const parent = w.inputs(page).find(p => p.index === (page === 5 ? a.parent : 0));
     if (!parent) throw new Error("Select a body part by parent index.");
     const profile = a.model === "standard" ? "" : a.model ?? mingProfile(w.state.mingModels, key);
     if (!["", "turbo", "turbo_v2"].includes(profile)) throw new Error("Unknown Ming model.");

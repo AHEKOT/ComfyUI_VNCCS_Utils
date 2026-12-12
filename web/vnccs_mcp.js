@@ -1,7 +1,8 @@
-import { installCustomSelects } from "../shared/custom_select.mjs?v=20261104-scaled-menu";
-import { setUniCanvasMcpEnabled } from "./mcp_editor.mjs?v=1796980200000";
+import { app } from "../../scripts/app.js";
+import { installCustomSelects } from "./shared/custom_select.mjs?v=20261104-scaled-menu";
+import { MCP_ROOT, setVnccsMcpEnabled } from "./shared/mcp.mjs";
 
-const ROUTE = "/vnccs/unicanvas/mcp/settings";
+const ROUTE = MCP_ROOT + "/settings";
 
 async function mcpSettingsRequest(action) {
   const response = await fetch(ROUTE, {
@@ -15,18 +16,18 @@ async function mcpSettingsRequest(action) {
 export function formatMcpConnection(connection, format) {
   if (format === "json") {
     const config = connection.url ? { type: "http", ...connection } : connection;
-    return JSON.stringify({ mcpServers: { unicanvas: config } }, null, 2);
+    return JSON.stringify({ mcpServers: { vnccs: config } }, null, 2);
   }
   const quote = JSON.stringify;
   if (connection.url) return [
-    "[mcp_servers.unicanvas]",
+    "[mcp_servers.vnccs]",
     "url = " + quote(connection.url),
     "",
-    "[mcp_servers.unicanvas.http_headers]",
+    "[mcp_servers.vnccs.http_headers]",
     ...Object.entries(connection.headers).map(([name, value]) => quote(name) + " = " + quote(value)),
   ].join("\n");
   return [
-    "[mcp_servers.unicanvas]",
+    "[mcp_servers.vnccs]",
     "command = " + quote(connection.command),
     "args = " + quote(connection.args),
   ].join("\n");
@@ -49,7 +50,7 @@ function buildMcpSettings() {
   label.style.cssText = "display:inline-flex; align-items:center; gap:6px;";
   const enabled = document.createElement("input");
   enabled.type = "checkbox";
-  enabled.setAttribute("aria-label", "Enable UniCanvas MCP server");
+  enabled.setAttribute("aria-label", "Enable VNCCS MCP server");
   label.append(enabled, document.createTextNode("Enable"));
   const open = settingsButton("Connection config…");
   open.setAttribute("aria-expanded", "false");
@@ -120,7 +121,7 @@ function buildMcpSettings() {
     const value = enabled.checked;
     void run(async () => {
       state = await mcpSettingsRequest({ action: "set_enabled", enabled: value });
-      setUniCanvasMcpEnabled(state.enabled);
+      setVnccsMcpEnabled(state.enabled);
       if (!state.enabled) close();
     });
   });
@@ -161,11 +162,16 @@ function buildMcpSettings() {
   return panel;
 }
 
-export const uniCanvasMcpSetting = {
-  id: "VNCCS.UniCanvas.McpConnection",
-  category: ["VNCCS", "UniCanvas", "MCP server"],
-  name: "UniCanvas MCP server",
-  tooltip: "Enable the agent connection for open UniCanvas editors, then copy the configuration into your MCP client.",
+export const vnccsMcpSetting = {
+  id: "VNCCS.MCP.Connection",
+  category: ["VNCCS", "MCP", "MCP server"],
+  name: "VNCCS MCP server",
+  tooltip: "Connect an agent to open VNCCS editors, then copy the configuration into your MCP client.",
   type: buildMcpSettings,
   defaultValue: null,
 };
+
+app.registerExtension({
+  name: "VNCCS.MCP",
+  settings: [vnccsMcpSetting],
+});

@@ -129,8 +129,34 @@ export function labelLegs(parts) {
     }
 }
 
+// Ming can leave the upper neck in the alignment head. Restore the two
+// full-pose cutouts in a common coordinate system for the garment detail pass.
+export async function upperBody(parent, guide, load) {
+    const a = parent.rect, b = guide.rect;
+    const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y);
+    const width = Math.max(a.x + a.width, b.x + b.width) - x;
+    const height = Math.max(a.y + a.height, b.y + b.height) - y;
+    const canvas = surface(Math.ceil(width), Math.ceil(height));
+    const context = canvas.getContext("2d");
+    for (const layer of [guide, parent]) {
+        const r = layer.rect;
+        context.drawImage(await load(layer.image), r.x - x, r.y - y, r.width, r.height);
+    }
+    return { ...parent, rect: { x, y, width: canvas.width, height: canvas.height }, image: canvas.toDataURL() };
+}
+
+export const faceBase = "Head (Source Base)";
+
+export function portraitParts(head, details) {
+    // The neck belongs to the full pose. Portrait exclusions must not affect registration either.
+    return head.flatMap(p => p.name === faceBase && details?.length ? details : [p])
+        .filter(p => p.role !== "discard" && !/^neck\b/i.test(p.name));
+}
+
 export function assemble(body, head, children, size) {
-    const guide = body.find(layer => layer.role === "head")?.rect;
+    const guideIndex = body.findIndex(layer => layer.role === "head");
+    const guide = body[guideIndex]?.rect;
+    head = portraitParts(head, children[guideIndex]);
     if (!guide || !head.length) throw new Error("Missing alignment head or portrait layers.");
     const bounds = head.map(layer => layer.rect);
     const x = Math.min(...bounds.map(r => r.x)), y = Math.min(...bounds.map(r => r.y));

@@ -1,20 +1,30 @@
-# UniCanvas MCP guide
+# VNCCS MCP guide
 
-The UniCanvas MCP server gives an agent access to a live editor in ComfyUI. It runs on ComfyUI's existing address and port over Streamable HTTP. The same connection works with the standalone **Unicanvas** sidebar and with a mounted **VNCCS UniCanvas** node editor.
+The VNCCS MCP server connects agents to VNCCS Flow and UniCanvas editors over Streamable HTTP on ComfyUI's existing address and port.
 
 ## Enable the server and connect a client
 
 1. Start ComfyUI normally. The Python environment that runs ComfyUI needs the extension's [dependencies](../requirements.txt), including the `mcp` package.
-2. In ComfyUI, open **Settings → VNCCS → UniCanvas**. Under **UniCanvas MCP server**, check **Enable**. The setting takes effect immediately and persists on the ComfyUI host.
+2. In ComfyUI, open **Settings → VNCCS → MCP**. Under **VNCCS MCP server**, check **Enable**. The setting takes effect immediately and persists on the ComfyUI host.
 3. Click **Connection config…**, choose **Codex (TOML)** or **MCP JSON**, and click **Copy configuration**. The snippet contains the endpoint and its `Authorization` bearer token. Treat the token as a credential.
-4. For Codex, merge the copied `[mcp_servers.unicanvas]` entry into `~/.codex/config.toml` and start a new agent session. For a compatible JSON client, merge the copied `unicanvas` entry into its `mcpServers` configuration. The client needs Streamable HTTP support and the ability to send the `Authorization` header.
-5. Open the UniCanvas editor you want to control. Ask the agent to call `unicanvas_sessions`. A usable editor appears with a `session_id` and `ready: true`.
+4. For Codex, merge the copied `[mcp_servers.vnccs]` entry into `~/.codex/config.toml` and start a new agent session. For a compatible JSON client, merge the copied `vnccs` entry into its `mcpServers` configuration. The client needs Streamable HTTP support and the ability to send the `Authorization` header.
+5. Open the VNCCS editor you want to control. Ask the agent to call `vnccs_sessions`. A usable editor appears with a `session_id` and `ready: true`.
 
-The endpoint ends in `/vnccs/unicanvas/mcp`. For an agent on a different machine, use a ComfyUI address reachable from that machine. For example, `http://comfy-host:8188/vnccs/unicanvas/mcp` is suitable when `comfy-host` resolves to the ComfyUI host. Clearing **Enable** closes existing editor connections and disables agent access.
+The endpoint ends in `/vnccs/mcp`. For an agent on a different machine, use a ComfyUI address reachable from that machine. For example, `http://comfy-host:8188/vnccs/mcp` is suitable when `comfy-host` resolves to the ComfyUI host. Clearing **Enable** closes existing editor connections and disables agent access.
 
-## Work with a canvas
+Existing connections to `/vnccs/unicanvas/mcp` continue to use `unicanvas_sessions` and `unicanvas_flow`. Both addresses share the same access setting, token and editor sessions.
 
-1. Call `unicanvas_sessions` and pick the intended editor. Call `unicanvas_inspect` with its `session_id` to read the canvas, layer IDs, generation bounds, and current `revision`.
+## Work with VNCCS Flow
+
+Select a ready session with mode `flow`. Call `vnccs_flow` with its `session_id` and action `inspect`. Use `preview` to view a frame or layer. Pass the latest revision for `analyze`, `generate`, `stop` and `export`. Analysis and decomposition target the saved portrait (`head`), full pose (`body`) or one `detail` parent. Inspect again after a job finishes.
+
+For an existing portrait with a `Head (Source Base)`, use `detail` with the body head guide's index to isolate the face and ears. The portrait's neck is discarded. Repeating `head` keeps the full pose and completed body details.
+
+For a manual upper garment plan, include `Head` with role `discard` first to bring in the full-pose guide. Put moving ornaments and collar above the fabric, then `Neck` with role `part` below it. Finish with the background. This recovers neck pixels that Ming assigned to the guide.
+
+## Work with a UniCanvas canvas
+
+1. Call `vnccs_sessions` and pick the intended editor in `node` or `standalone` mode. Call `unicanvas_inspect` with its `session_id` to read the canvas, layer IDs, generation bounds, and current `revision`.
 2. Use `unicanvas_preview` to view the composite, a layer, the active mask, or the generation area. Its `bounds` map the preview back to canvas coordinates. Paint strokes and generation bounds use world pixels.
 3. Pass the latest `revision` with writes and use the returned revision for the next write. If the revision changed, inspect the canvas again before retrying. This matters when a person and the agent share the editor.
 
@@ -78,6 +88,6 @@ Replace the IDs, revision, and path with values from your editor and host. **Use
 | **Connection config…** is disabled | Check **Enable** and let the settings finish loading. |
 | HTTP 401 or 403 | Check the MCP toggle and recopy the configuration from the same ComfyUI instance. |
 | HTTP 404 or 503 on the MCP endpoint | Verify the endpoint and the installed extension version. If the error names the MCP dependency, install the extension requirements in ComfyUI's Python environment. |
-| `unicanvas_sessions` is empty | Open UniCanvas in the same ComfyUI instance and wait for the editor to load. If a reverse proxy is in use, confirm that it forwards the editor WebSocket at `/vnccs/unicanvas/mcp/editor`. |
+| `vnccs_sessions` is empty | Open the editor in the same ComfyUI instance and wait for the editor to load. If a reverse proxy is in use, confirm that it forwards the editor WebSocket at `/vnccs/mcp/editor`. |
 | Session is disconnected or `ready: false` | Wait for the editor to return, then list sessions again. Inspect the rebuilt session before sending writes. |
 | `Canvas revision changed` or an edit times out | Inspect the editor and preview its state before retrying the write. |
