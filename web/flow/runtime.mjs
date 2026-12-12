@@ -3,7 +3,7 @@ import { UniCanvasWidget } from "../vnccs_unicanvas.js";
 import { UniCanvasPoseEditor } from "../unicanvas/pose.mjs?v=1796980200000";
 import { decompositionAssets, decompositionRequest, missingDecompositionAssets,
     resolveDecompositionSelection } from "../unicanvas/decompose.mjs";
-import { extractParts, fitImage, surface } from "./layers.mjs?v=20261212-tachie";
+import { extractParts, fitImage, surface } from "./layers.mjs?v=20261212-guide";
 import { poseInput } from "./pose.mjs?v=20261212-tachie";
 
 export const uc = UniCanvasWidget.prototype;

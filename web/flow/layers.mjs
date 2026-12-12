@@ -14,13 +14,13 @@ export function fitImage(image, width, height) {
     return out;
 }
 
-function alphaBounds(canvas) {
+function alphaBounds(canvas, threshold = 8) {
     const { width, height } = canvas;
     const rgba = canvas.getContext("2d").getImageData(0, 0, width, height).data;
     let left = width, top = height, right = -1, bottom = -1;
     for (let y = 0, i = 3; y < height; y++) {
         for (let x = 0; x < width; x++, i += 4) {
-            if (rgba[i] <= 8) continue;
+            if (rgba[i] <= threshold) continue;
             left = Math.min(left, x); top = Math.min(top, y);
             right = Math.max(right, x); bottom = Math.max(bottom, y);
         }
@@ -98,7 +98,9 @@ export function extractParts(image, spec, rect) {
     const canvas = surface(image.width, image.height);
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     ctx.drawImage(image, 0, 0);
-    const box = alphaBounds(canvas);
+    // Stacking several nearly transparent Ming backgrounds accumulates alpha.
+    // Only the alignment guide should use the solid silhouette for its bounds.
+    const box = alphaBounds(canvas, spec.role === "head" ? 64 : 8);
     if (!box) return [];
     if (spec.split) {
         const { left, top, width, height } = box;
@@ -115,6 +117,16 @@ export function extractParts(image, spec, rect) {
         }
     }
     return [cropLayer(canvas, box, spec, rect)];
+}
+
+// Separate Ming slots can arrive reversed. Match splitPair's viewer-side
+// convention only when the two silhouettes are unambiguously disjoint.
+export function labelLegs(parts) {
+    const left = parts.find(p => p.name === "Left Leg");
+    const right = parts.find(p => p.name === "Right Leg");
+    if (left && right && right.rect.x + right.rect.width <= left.rect.x) {
+        [left.name, right.name] = [right.name, left.name];
+    }
 }
 
 export function assemble(body, head, children, size) {

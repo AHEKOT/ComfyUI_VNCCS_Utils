@@ -1,6 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { assemble, splitPair } from "../web/flow/layers.mjs";
+import { assemble, labelLegs, splitPair } from "../web/flow/layers.mjs";
+
+test("label separated legs by viewer side without moving pixels or guessing overlaps", () => {
+    const parts = [{name:"Left Leg",rect:{x:60,width:20}}, {name:"Right Leg",rect:{x:15,width:20}}];
+    labelLegs(parts);
+    assert.deepEqual(parts.map(p => [p.name,p.rect.x]), [["Right Leg",60],["Left Leg",15]]);
+    parts[0].rect.x = 10;
+    labelLegs(parts);
+    assert.equal(parts[0].name,"Right Leg");
+});
 
 function pixels(rows) {
     const width = rows[0].length, height = rows.length;

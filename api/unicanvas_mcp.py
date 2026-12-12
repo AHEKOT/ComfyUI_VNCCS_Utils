@@ -45,7 +45,7 @@ def _session_snapshot(items):
     for item in items:
         if (not isinstance(item, dict) or not isinstance(item.get("id"), str)
                 or not item["id"].isascii() or not item["id"].isdigit() or len(item["id"]) > 16
-                or item.get("mode") not in ("standalone", "node") or type(item.get("ready")) is not bool):
+                or item.get("mode") not in ("standalone", "node", "flow") or type(item.get("ready")) is not bool):
             raise web.HTTPBadRequest(text="Invalid UniCanvas editor.")
         for key in ("canvas_id", "node_id"):
             value = item.get(key)

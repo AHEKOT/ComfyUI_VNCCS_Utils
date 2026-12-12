@@ -2,9 +2,9 @@ import { creatorTools, attributes, resolutionControl, mountStyles } from "./crea
 import { enableUniCanvasGraphNavigationForwarding } from "../vnccs_unicanvas.js";
 import { installCustomSelects } from "../shared/custom_select.mjs?v=20261104-scaled-menu";
 import { captureFrames, creatorMannequin, portraitFraming } from "./pose.mjs?v=20261212-creator";
-import { assemble, fitImage, psdDocument } from "./layers.mjs?v=20261212-tachie";
+import { assemble, extractParts, fitImage, labelLegs, psdDocument } from "./layers.mjs?v=20261212-guide";
 import { catalog, draw, modelOptions, modes, request, loadPixels, ming, newId, separate,
-    sizes, sourceImage, spriteCatalog, storePixels, uc } from "./runtime.mjs?v=20261212-ming-plans";
+    sizes, sourceImage, spriteCatalog, storePixels, uc } from "./runtime.mjs?v=20261212-flow-guide";
 import { layout, icon } from "./layout.mjs?v=20261212-layer-grid";
 
 const titles = ["Character", "A-pose", "Portrait", "Head", "Body", "Details", "Result"];
@@ -16,7 +16,7 @@ const mingModels = [
     ["turbo_v2", "Tachie · Clean V2 Ultra-Turbo"],
 ];
 
-function mingProfile(models, stage) {
+export function mingProfile(models, stage) {
     // An explicit Standard ("") overrides the preceding stage.
     return models[stage] ?? (stage === "detail" ? models.body : undefined) ?? models.head ?? "";
 }
@@ -135,6 +135,7 @@ export class FlowStudio {
     }
 
     async restore() {
+        this._isRestoring = true;
         this.cancel();
         this.mingCards?.abort();
         this.loading?.abort();
@@ -155,9 +156,15 @@ export class FlowStudio {
                 if (!items.length || items.some(part => !/^data:image\/png;base64,/.test(part?.image)))
                     throw new Error("Damaged Flow image data.");
                 for (const part of items) {
-                    await uc.loadImage(part.image);
+                    const image = await uc.loadImage(part.image);
                     signal.throwIfAborted();
+                    if (key === "body" && part.role === "head") {
+                        const [guide] = extractParts(image, part, part.rect);
+                        if (!guide) throw new Error("Empty alignment head.");
+                        Object.assign(part, guide);
+                    }
                 }
+                if (key.startsWith("detail_")) labelLegs(items);
                 media[key] = item;
             }
             signal.throwIfAborted();
@@ -177,6 +184,8 @@ export class FlowStudio {
             if (!this.available(state.page)) throw new Error("Flow is missing a required stage.");
             this.render({ entering: true });
             this.workspace.inert = false;
+            this._isRestoring = false;
+            this._mcpRevision++;
         } catch (error) {
             if (signal.aborted) return;
             this.info("Restore failed. " + (error.message || "Invalid image."), true);
@@ -188,6 +197,7 @@ export class FlowStudio {
 
     sync() {
         if (this._disposed || this.workspace.inert) return;
+        this._mcpRevision++;
         this.field.value = JSON.stringify(this.state);
         this.node.setDirtyCanvas?.(true, false);
     }
@@ -273,6 +283,7 @@ export class FlowStudio {
 
     dispose() {
         this._disposed = true;
+        this.detachMcp?.();
         this.creatorUI?.dispose();
         this.wizard?.remove();
         this.mingCards?.abort();
@@ -778,7 +789,8 @@ export class FlowStudio {
         const s = this.state, key = stages[page], inputs = this.inputs(page);
         const profile = mingProfile(s.mingModels, key);
         const planKey = profile || "standard";
-        const plans = s.plans[key]?.[planKey];
+        const saved = s.plans[key]?.[planKey];
+        const plans = inputs.every(p => saved?.[p.index]) ? saved : null;
         const done = page === 5 ? this.complete() : this.media[key];
         if (done && !this.review) {
             this.board(page);
@@ -815,7 +827,7 @@ export class FlowStudio {
                 const label = "Analyzing " + parent.name + " · " + (i + 1) + "/" + inputs.length;
                 const data = await job.run(label, debug_id => {
                     job.report(label, i / inputs.length);
-                    return request("flow/plan", { debug_id, stage: key, tachie: profile, parent: parent.name, image: parent.image }, job.signal);
+                    return this.requestPlan(debug_id, key, profile, parent, job.signal);
                 }, false);
                 proposed[parent.index] = data.layers;
                 group.classList.remove("active");
@@ -843,43 +855,57 @@ export class FlowStudio {
             }
             wrap.append(list);
         }
-        const confirm = this.primary("Confirm & generate", async job => {
-            if (inputs.some(p => plans[p.index].some(spec => !spec.description.trim()))) throw new Error("Complete the layer descriptions.");
-            const selection = await ming(job, profile, { onStatus });
-            // Keep the last complete set intact until all of its replacements are ready.
-            const pending = { body: this.media.body, head: this.media.head, full: this.media.full };
-            const refs = {};
-            const empty = [];
-            if (page === 5) this.board(page, undefined, pending);
-            for (const [i, parent] of inputs.entries()) {
-                const label = "Separating " + parent.name + " · " + (i + 1) + "/" + inputs.length;
-                const specs = plans[parent.index];
-                const cacheKey = page === 5 ? "detail_" + parent.index : key;
-                const { parts, skipped } = await separate(job, selection, parent, specs, label, key);
-                empty.push(...skipped.map(name => page === 5 ? parent.name + " / " + name : name));
-                if (page === 5) {
-                    pending[cacheKey] = parts;
-                    refs[cacheKey] = await storePixels(parts, job.signal);
-                    job.signal.throwIfAborted();
-                    this.board(page, parent.index, pending);
-                } else {
-                    await this.commit(cacheKey, parts, job);
-                    this.board(page, parent.index);
-                }
-                if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
-                    await Promise.all(this.content.getAnimations({ subtree: true }).map(a => a.finished.catch(() => {})));
-                    job.signal.throwIfAborted();
-                }
-            }
-            if (page === 5) {
-                Object.assign(s.refs, refs);
-                Object.assign(this.media, pending);
-                s.hidden = [];
-            }
-            if (empty.length) job.notice = "Skipped empty layers · " + empty.join(", ");
-            this.review = false;
-        }, "spark");
+        const confirm = this.primary("Confirm & generate",
+            job => this.runSeparation(job, page, inputs, plans, profile, onStatus), "spark");
         this.actions(back, button("Analyze again", () => this.perform(analyze), "spark"), confirm);
+    }
+
+    requestPlan(debug_id, stage, tachie, parent, signal) {
+        return request("flow/plan", { debug_id, stage, tachie, parent: parent.name, image: parent.image }, signal);
+    }
+
+    async runSeparation(job, page, inputs, plans, profile, onStatus) {
+        const s = this.state, key = stages[page];
+        if (inputs.some(p => plans[p.index].some(spec => !spec.description.trim()))) throw new Error("Complete the layer descriptions.");
+        let selection;
+        // Keep the last complete set intact until all of its replacements are ready.
+        const pending = { ...this.media };
+        const refs = {};
+        const empty = [];
+        if (page === 5) this.board(page, undefined, pending);
+        for (const [i, parent] of inputs.entries()) {
+            const label = "Separating " + parent.name + " · " + (i + 1) + "/" + inputs.length;
+            const specs = plans[parent.index];
+            const cacheKey = page === 5 ? "detail_" + parent.index : key;
+            // An indivisible parent already has its final RGBA pixels. Avoid a lossy second pass.
+            const intact = page === 5 && specs.length === 2 && specs[0].role === "part" &&
+                !specs[0].split && specs[1].role === "background" && specs[0].name === parent.name;
+            if (!intact) selection ??= await ming(job, profile, { onStatus });
+            const { parts, skipped } = intact ? { parts: [parent], skipped: [] }
+                : await separate(job, selection, parent, specs, label, key);
+            empty.push(...skipped.map(name => page === 5 ? parent.name + " / " + name : name));
+            if (page === 5) {
+                labelLegs(parts);
+                pending[cacheKey] = parts;
+                refs[cacheKey] = await storePixels(parts, job.signal);
+                job.signal.throwIfAborted();
+                this.board(page, parent.index, pending);
+            } else {
+                await this.commit(cacheKey, parts, job);
+                this.board(page, parent.index);
+            }
+            if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+                await Promise.all(this.content.getAnimations({ subtree: true }).map(a => a.finished.catch(() => {})));
+                job.signal.throwIfAborted();
+            }
+        }
+        if (page === 5) {
+            Object.assign(s.refs, refs);
+            Object.assign(this.media, pending);
+            s.hidden = [];
+        }
+        if (empty.length) job.notice = "Skipped empty layers · " + empty.join(", ");
+        this.review = false;
     }
 
     tile(layer, parent, count) {
@@ -1038,17 +1064,21 @@ export class FlowStudio {
             this.content.append(details);
         }
         refresh();
-        this.actions(button("Layer breakdown", () => this.go(5), "detail"), this.primary("Save PSD", async job => {
-            job.report("Preparing PSD");
-            const { writePsd } = await uc.loadAgPsd.call(this);
-            const images = new Map();
-            for (const part of parts) {
-                job.signal.throwIfAborted();
-                images.set(part.id, await uc.loadImage(part.image));
-            }
+        this.actions(button("Layer breakdown", () => this.go(5), "detail"), this.primary("Save PSD", job => this.savePsd(job), "save"));
+    }
+
+    async savePsd(job) {
+        const s = this.state, composition = this.composition();
+        const parts = composition.groups.flatMap(g => g.layers);
+        job.report("Preparing PSD");
+        const { writePsd } = await uc.loadAgPsd.call(this);
+        const images = new Map();
+        for (const part of parts) {
             job.signal.throwIfAborted();
-            const psd = psdDocument(composition, s.hidden, images);
-            uc.downloadBlob(new Blob([writePsd(psd)], { type: "application/octet-stream" }), "VNCCS-Flow.psd");
-        }, "save"));
+            images.set(part.id, await uc.loadImage(part.image));
+        }
+        job.signal.throwIfAborted();
+        const psd = psdDocument(composition, s.hidden, images);
+        uc.downloadBlob(new Blob([writePsd(psd)], { type: "application/octet-stream" }), "VNCCS-Flow.psd");
     }
 }

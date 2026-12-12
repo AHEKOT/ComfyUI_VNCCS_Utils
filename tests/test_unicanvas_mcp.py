@@ -18,6 +18,23 @@ bridge = service_package("_unicanvas_mcp_test")("api.unicanvas_mcp")
 ORIGIN = "http://127.0.0.1:8188"
 
 
+def test_flow_discovery_and_agent_plan_handoff():
+    pytest.importorskip("mcp")
+    studio = service_package("_flow_mcp_tool_test")("api.unicanvas_mcp_stdio")
+    editor = {"id": "7", "mode": "flow", "node_id": 26, "ready": True}
+    assert bridge._session_snapshot([editor])[0]["mode"] == "flow"
+    args = {"session_id": "browser/7", "revision": 2, "action": "generate", "stage": "detail", "parent": 1,
+            "layers": [{"name": "Hands", "description": "Both gloves.", "role": "part", "split": "Hand"},
+                       {"name": "Background", "description": "Transparent.", "role": "background"}]}
+    execute = AsyncMock(return_value={"running": True})
+    result = asyncio.run(studio.call_tool("unicanvas_flow", args, execute))
+    assert not result.isError
+    execute.assert_awaited_once_with("flow", args)
+    args["stage"] = "portrait"
+    assert asyncio.run(studio.call_tool("unicanvas_flow", args, execute)).isError
+    assert execute.await_count == 1
+
+
 @pytest.mark.parametrize("required", ["layer_count", "layers", "revision"])
 def test_decomposition_mcp_requires_start_arguments(required):
     from asyncio import run

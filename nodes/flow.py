@@ -145,7 +145,9 @@ head ornaments, excluding neck. Use role "part" for the remaining visible Live2D
 For a standing character use Head, Topwear, Arms Sleeves and Hands, Bottomwear,
 Legs and Footwear in this order where visible. Give arms their own group immediately
 after Topwear. Include both complete arms from shoulder to fingertips, sleeves and
-cuffs here only. Topwear contains the central garment and neck. Keep both legs
+cuffs here only. Topwear contains the central garment, neck and attached chest bow,
+tie or ribbon. Name the garment, e.g. Blouse. Keep the skirt or other separate
+bottom garment in its own Body layer above the legs. Keep both legs
 with their socks and shoes in one group below Bottomwear. If no arms are visible,
 set "arms_visible":false on Head. Keep a one-piece garment together.
 Only separate overlapping limbs as Near and Far. For long hair continuing below the
@@ -172,8 +174,7 @@ Describe only what belongs to that layer. Never include features assigned elsewh
 Use positive descriptions. For a paired entry begin with Both, Two or A pair of. Use the
 viewer's sides when specifying differences. Describe the backdrop itself in the background caption."""
 
-# LogicalKeizaiMan/Ming-Image-0.2-Tachie-Turbo, verified templates C (V1), A (V2)
-# and B (a real, independently moving rear accessory). Only full figures use all slots.
+# Adapt Tachie templates C (V1) and A (V2) to separate garment and leg groups in Body.
 _TACHIE_RULES = {
     "turbo": {
         "head": "Classic V1. Limit front hair to locks above the collar. Keep fabric and ornaments out of hair.",
@@ -195,7 +196,11 @@ front_hair: bangs and side locks. brows: eyebrow shape and color. eyes: iris, la
 mouth: position and expression. skin: face outline, skin tone and attached ears.
 arms: inspect BOTH sides from shoulders to fingers. Include all sleeves, cuffs, hands and gloves.
 Covered arms count as arms. Use null only if neither arms nor sleeves can be seen.
-torso: neck and central outfit including lower garments, excluding sleeves.
+top_name: short garment noun (e.g. Blouse, Jacket, Dress), no color or decoration.
+torso: neck and central upper garment with attached bow, tie or chest trim. Exclude sleeves,
+legs and separate lower garments. Describe a one-piece dress entirely here.
+bottom_name: short noun for a separate lower garment (e.g. Skirt, Shorts), otherwise null.
+bottomwear: separate lower garment from waist to hem only. Use null for a one-piece dress.
 legs: both legs through the feet including socks and footwear.
 back_hair: rear hair. background: actual empty backdrop.
 For one visible side of a pair start the phrase with "Single left" or "Single right".
@@ -231,14 +236,14 @@ def _inventory_phrase(value, limit=400):
 
 def _tachie_body(answer, profile, transparent):
     data = _plan_json(answer)
-    required = {"arms", "torso", "legs", "skin", "brows", "eyes", "mouth", "front_hair", "back_hair", "accessories"}
+    required = {"arms", "torso", "bottomwear", "legs", "skin", "brows", "eyes", "mouth", "front_hair", "back_hair", "accessories"}
     if not isinstance(data, dict) or not required <= data.keys():
         raise ValueError("Supply all visual keys, including arms and legs. Use null for absent features.")
     classic = profile == "turbo"
     layers = []
 
     def phrase(key):
-        return _inventory_phrase(data.get(key), 160 if key == "rear_name" else 400)
+        return _inventory_phrase(data.get(key), 160 if key.endswith("_name") else 400)
 
     def subject(key, plural, singular):
         return singular if re.search(r"\b(single|only one|only the (left|right))\b", phrase(key), re.I) else plural
@@ -263,12 +268,18 @@ def _tachie_body(answer, profile, transparent):
          "and mouth, excluding those features and leaving no cutouts", "skin")
     slot("Arms, Sleeves and Hands", subject("arms", "Both arms", "Visible arm") +
          " with sleeves and hands, reconstructed under overlapping strands with no attached hair", "arms", role="part")
-    clothing = "Main torso clothing, topwear and lower garments" if classic else "Main torso, clothing and lower body without arms"
+    top = phrase("top_name").title() or "Topwear"
+    bottom = phrase("bottom_name").title() or "Bottomwear"
+    slot(top, f"Central {top.lower()} with neck and attached trim, " +
+         ("excluding sleeves and lower garments" if classic else "continuous behind hair, without arms"),
+         "torso", role="part")
+    if phrase("bottomwear"):
+        slot(bottom, f"{bottom} only, from waist to hem, complete under the {top.lower()}",
+             "bottomwear", role="part")
     if phrase("legs"):
-        clothing += " including " + subject("legs", "both complete legs", "the visible leg")
-        clothing += " with visible socks and footwear" if classic else " through the feet"
-    slot("Torso, Clothing and Lower Body", clothing + ", complete behind foreground hair and arms",
-         "torso", "legs", role="part")
+        slot("Legs and Footwear", subject("legs", "Both complete legs", "Visible leg") +
+             " through the feet including visible footwear, excluding arms and garments above",
+             "legs", role="part")
     long_hair = data.get("long_hair") is True and phrase("back_hair")
     hair = ("Back hair behind the figure, excluding sleeves and legs" if classic else
             "Rear locks or tied hair behind the head, torso and shoulders")
@@ -431,7 +442,14 @@ def parse_plan(answer, stage, *, check_arms=False):
         arms = [p for p in plan if p["role"] == "part" and re.search(r"\barms?\b", p["name"], re.I)]
         if not arms and not any(p.get("role") == "head" and p.get("arms_visible") is False for p in raw):
             raise ValueError("Missing Arms, Sleeves and Hands. Place them immediately after Topwear.")
-        top = next((p for p in plan if re.search(r"\b(topwear|shirt|blouse|jacket)\b", p["name"], re.I)), None)
+        top = next((p for p in plan if p["role"] == "part" and _TOP.search(p["name"])), None)
+        if top:
+            for item in plan[:]:
+                if (item["role"] == "part" and item is not top and _BOW.search(item["name"])
+                        and re.search(r"\b(chest|collar|neckline|blouse|shirt)\b", item["description"], re.I)
+                        and len(plan) > 2):
+                    top["description"] = (top["description"] + " " + item["description"])[:1024]
+                    plan.remove(item)
         if len(arms) == 1 and top and top is not arms[0] and not re.search(r"\b(near|far)\b", arms[0]["name"], re.I):
             plan.remove(arms[0])
             plan.insert(plan.index(top) + 1, arms[0])
@@ -481,10 +499,74 @@ def _ensure_pairs(plan):
             layer["description"] = prefix + caption[:1024 - len(prefix)]
 
 
-def _flow_plan(answer, stage, profile, transparent):
+_TOP = re.compile(r"\b(blouse|shirt|jacket|dress|topwear|top|uniform|sweater)\b", re.I)
+_BOW = re.compile(r"\b(bow(?: tie)?|necktie|tie|ribbon)\b", re.I)
+
+
+def _detail_rules(parent):
+    name = parent.casefold()
+    if name == "arms, sleeves and hands":
+        return ("For visible articulated arms use three entries in order: Upper Arms and Sleeves "
+                "(shoulders through elbows including short cuffs), Forearms (elbows to wrists), "
+                "Hands (wrists through fingertips). Describe both sides together for each pair. "
+                "Keep long sleeves on the segment they cover. Omit invisible parts.")
+    if name == "legs and footwear":
+        return ("Use Legs for the complete legs down to the ankles. Include both sides in this entry. "
+                "Use a second entry Shoes for both complete shoes including laces and soles if visible.")
+    if _TOP.search(name):
+        return (f"If a separate chest bow, necktie or ribbon is visible, isolate it FIRST as Bow or Tie. "
+                f"Then use {parent} for the entire garment from neckline to bottom hem including the neck, "
+                "collar and buttons, continuous fabric under any decoration. No separate neck or trim.")
+    return f"For a single continuous garment keep one layer named {parent}. Do not separate folds or seams."
+
+
+def _detail_slots(plan, parent):
+    # Ming sometimes assigns the second leg to the shoe layer. Give each visible
+    # leg its own slot, but still split the two disconnected shoes by alpha.
+    if parent.casefold() == "legs and footwear":
+        for i, layer in enumerate(plan):
+            if layer.get("split") == "Leg" and len(plan) < 16:
+                plan[i:i+1] = [
+                    dict(name=f"{side.title()} Leg", role="part",
+                         description=f"The viewer's {side} leg only, from upper thigh to ankle above the shoe.")
+                    for side in ("left", "right")
+                ]
+                break
+    if parent.casefold() == "arms, sleeves and hands":
+        # The small planner often echoes the entire parent. Use the second
+        # vision pass to caption articulated segments instead of the whole pair.
+        if len(plan) == 2 and plan[0].get("paired") and re.search(r"\barms\b", plan[0]["name"], re.I):
+            plan[:1] = [
+                dict(name=name, split=split, paired=True, role="part", description=region)
+                for name, split, region in (
+                    ("Upper Arms and Sleeves", "Upper Arm", "Both shoulders to elbows, including any short sleeves and cuffs."),
+                    ("Forearms", "Forearm", "Both forearms between elbows and wrists."),
+                    ("Hands", "Hand", "Both hands from wrists to fingertips."),
+                )
+            ]
+        for layer in plan:
+            if layer.get("paired") and re.search(r"\bupper arms?\b", layer["name"], re.I):
+                layer["split"] = "Upper Arm"
+    if _TOP.search(parent):
+        # A chest ornament is cut from the garment here, never a Body sibling.
+        ornament = next((p for p in plan if _BOW.fullmatch(p["name"])), None)
+        if ornament:
+            plan.remove(ornament)
+            plan.insert(0, ornament)
+        elif len(plan) == 2 and (match := _BOW.search(plan[0]["description"])):
+            plan.insert(0, dict(name=match.group().title(), role="part",
+                                description="Chest decoration only, including its knot and hanging ends."))
+    if len(plan) == 2 and not plan[0].get("split") and parent and re.search(
+            rf"\b{re.escape(parent)}\b", plan[0]["name"], re.I):
+        plan[0]["name"] = parent
+    return plan
+
+
+def _flow_plan(answer, stage, profile, transparent, parent=""):
     if profile and stage == "body":
         return _tachie_body(answer, profile, transparent)
-    return parse_plan(answer, stage, check_arms=True)
+    plan = parse_plan(answer, stage, check_arms=True)
+    return _detail_slots(plan, parent) if stage == "detail" else plan
 
 
 def plan_layers(payload):
@@ -519,17 +601,34 @@ def plan_layers(payload):
             elif stage == "head":
                 rules = ("Only when clearly separable in a detailed portrait, replace Eyes with Eyelashes, "
                          "Irises and Eye Whites in that order, each covering both sides.")
-            elif stage == "detail" and parent == "Torso, Clothing and Lower Body":
-                rules += ("\nThis crop excludes arms and sleeves. Isolate Topwear, Bottomwear and both Legs "
-                          "with Footwear where visible. Keep a one-piece garment together.")
+            elif stage == "detail":
+                rules = _detail_rules(parent)
             system = "\n".join((_COMMON, _STAGES[stage], rules))
         answer = generate_text(clip, prompt, system, [rgb])
         try:
-            plan = _flow_plan(answer, stage, profile, transparent)
+            plan = _flow_plan(answer, stage, profile, transparent, parent)
         except ValueError as error:
             retry = f"{prompt}\nCorrect the plan. {error}"
-            plan = _flow_plan(generate_text(clip, retry, system, [rgb]), stage, profile, transparent)
+            plan = _flow_plan(generate_text(clip, retry, system, [rgb]), stage, profile, transparent, parent)
         if not (profile and stage == "body"):
+            if stage == "detail" and parent.casefold() == "legs and footwear":
+                rules = ("For each named side describe only that leg from thigh to ankle on the viewer's "
+                         "specified side. Shoes belong to the footwear layer only.")
+            if stage == "detail" and _TOP.search(parent) and _BOW.fullmatch(plan[0]["name"]):
+                rules = ("Caption the entire neck ornament including the connecting strips along the collar. "
+                         "For the underlying garment describe its neckline, collar, fasteners and hem only. "
+                         "Never mention the ornament or its color in the garment caption.")
             _describe_layers(clip, rgb, plan, stage, transparent, rules)
+            if stage == "detail" and _TOP.search(parent) and _BOW.fullmatch(plan[0]["name"]):
+                ornament = plan[0]
+                ornament["description"] = (ornament["description"][:900].rstrip(". ") +
+                                            ". Include all matching ribbon strips up to the collar on both sides of the knot.")
+                for layer in plan[1:-1]:
+                    if _TOP.search(layer["name"]):
+                        layer["description"] = (
+                            layer["description"][:860].rstrip(". ") +
+                            ". Entire garment including neck and bottom hem. Continuous fabric under the knot, "
+                            "with clean collar edges and no ribbon."
+                        )
             _ensure_pairs(plan)
         return {"layers": plan}

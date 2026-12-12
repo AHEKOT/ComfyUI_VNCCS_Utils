@@ -23,26 +23,29 @@ def test_body_templates_keep_both_arms_separate_and_shoes_with_legs():
 
     features = dict(accessories=None, front_hair="Brown fringe", brows="Thin arches", eyes="Amber irises",
                     mouth="Closed line", skin="Warm oval face", arms="White puff sleeves and bare hands",
-                    torso="White sailor shirt with scarlet ribbon and blue pleats",
+                    top_name="Blouse", torso="White sailor blouse with scarlet ribbon",
+                    bottom_name="Skirt", bottomwear="Blue pleats",
                     legs="White sneakers with red laces", back_hair="Short brown bob", background="White")
     for profile in ("turbo", "turbo_v2"):
         layers = _flow_plan(json.dumps(features), "body", profile, False)
-        assert len(layers) == 10
+        assert len(layers) == 12
         assert layers[0]["role"] == "discard"
         assert [p["name"] for p in layers if p["role"] == "part"] == [
-            "Arms, Sleeves and Hands", "Torso, Clothing and Lower Body"]
+            "Arms, Sleeves and Hands", "Blouse", "Skirt", "Legs and Footwear"]
         prompt = format_prompt(layers, template=True).splitlines()
         assert prompt[8].startswith("Layer 7: Both arms") and "puff sleeves" in prompt[8]
-        assert "both complete legs" in prompt[9] and "red laces" in prompt[9] and "scarlet" in prompt[9]
+        assert "scarlet" in prompt[9] and "pleats" not in prompt[9]
+        assert "Blue pleats" in prompt[10] and "scarlet" not in prompt[10]
+        assert "Both complete legs" in prompt[11] and "red laces" in prompt[11]
         assert ("above the collar" in prompt[3]) == (profile == "turbo")
         assert ("without arms" in prompt[9]) == (profile == "turbo_v2")
-        assert prompt[-1].startswith("Layer 10: Remaining background")
+        assert prompt[-1].startswith("Layer 12: Remaining background")
     features.update(rear_name="Fins", rear="Violet fins", rear_pair=True, long_hair=True,
                     back_hair="A waist-length braid", arms="Single left sleeve and grey glove")
     layers = _flow_plan(json.dumps(features), "body", "turbo_v2", True)
     assert "Both arms" not in layers[6]["description"]
-    assert len(layers) == 11 and layers[8]["role"] == "part"
-    assert layers[9]["description"].startswith("Both Fins")
+    assert len(layers) == 13 and layers[10]["role"] == "part"
+    assert layers[11]["description"].startswith("Both Fins")
     assert "transparent" in layers[-1]["description"]
 
 
@@ -56,12 +59,36 @@ def test_structured_or_long_arm_descriptions_stay_in_the_body_plan(arms):
     from _flow_test.unicanvas.decompose import _layer_spec
 
     features = dict(accessories=None, front_hair=None, brows=None, eyes=None, mouth=None,
-                    skin="Face", arms=arms, torso="Jacket", legs="Boots", back_hair=None)
+                    skin="Face", arms=arms, torso="Jacket", bottomwear=None, legs="Boots", back_hair=None)
     for profile in ("turbo", "turbo_v2"):
         layers = _flow_plan(json.dumps(features), "body", profile, False)
         assert layers[6]["role"] == "part"
         caption = _layer_spec(layers, len(layers))[6]["description"]
         assert "Both arms" in caption and "White sleeve" in caption and "gold trim" in caption
+
+
+def test_detail_slots_keep_bow_in_blouse_and_leg_sides_out_of_footwear():
+    from _flow_test.flow import _flow_plan
+
+    def details(parent, *names):
+        answer = json.dumps([layer(name, paired=name in {"Legs", "Shoes"}) for name in names])
+        return _flow_plan(answer, "detail", "", True, parent)
+
+    assert [p["name"] for p in details("Blouse", "Blouse", "Bow")] == ["Bow", "Blouse", "Background"]
+    chest = dict(layer("Bow"), description="Scarlet bow at the collar")
+    body = _flow_plan(json.dumps([layer("Head", "head"), chest, layer("Blouse"), layer("Arms")]),
+                      "body", "", False)
+    assert [p["name"] for p in body] == ["Head", "Blouse", "Arms", "Background"]
+    assert "Scarlet bow" in body[1]["description"]
+    arms = _flow_plan(json.dumps([layer("arms sleeves and hands", paired=True)]),
+                      "detail", "", True, "Arms, Sleeves and Hands")
+    assert [p["split"] for p in arms[:-1]] == ["Upper Arm", "Forearm", "Hand"]
+    assert details("Skirt", "Pleated Skirt")[0]["name"] == "Skirt"
+    legs = details("Legs and Footwear", "Legs", "Shoes")
+    assert [p["name"] for p in legs] == ["Left Leg", "Right Leg", "Shoes", "Background"]
+    assert not any(p.get("split") for p in legs[:2])
+    assert legs[2]["split"] == "Shoe"
+    assert details("Legs and Footwear", "Left Leg")[0]["name"] == "Left Leg"
 
 
 def test_standard_missing_arms_requires_correction_and_caption_keeps_pair():

@@ -140,7 +140,7 @@ function postHttp(message, options, requests) {
 function editorSessions() {
   const foreground = document.visibilityState === "visible" && document.hasFocus();
   return [...widgets].filter(([, w]) => !w._disposed).map(([id, w]) => ({
-    id, mode: w.standalone ? "standalone" : "node", canvas_id: w.canvasId ?? null, node_id: w.node?.id ?? null,
+    id, mode: w.flowCommand ? "flow" : w.standalone ? "standalone" : "node", canvas_id: w.canvasId ?? null, node_id: w.node?.id ?? null,
     ready: w.container.isConnected && !w._isRestoring, foreground,
   }));
 }
@@ -242,7 +242,10 @@ async function executeRequest(request) {
       const widget = widgets.get(request.session);
       if (!widget || widget._disposed) throw new Error("Editor closed. List sessions again.");
       if (!widget.container.isConnected) throw new Error("Editor is temporarily detached. Try again when the session is ready.");
-      output.result = await executeUniCanvasMcp(widget, request.tool, request.args);
+      if (widget.flowCommand) {
+        if (request.tool !== "flow") throw new Error("Use the Flow tool for this editor.");
+        output.result = await widget.flowCommand(request.args);
+      } else output.result = await executeUniCanvasMcp(widget, request.tool, request.args);
     }
   } catch (error) {
     output.error = error.message || String(error);
