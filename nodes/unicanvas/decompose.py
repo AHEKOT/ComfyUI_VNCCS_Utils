@@ -10,6 +10,11 @@ from .presets import _enqueue_preset_download, _unicanvas_enrich_asset
 
 _MAX_LAYERS = 16
 _REVISION = "6d403d8d73dcad7de33d60c856ceeb1e6a90e591"
+_TACHIE_REVISION = "e4c6936fbd0ce832b2d0656d21c6679ce35f6188"
+_TACHIE_FILES = {
+    "turbo": "ming_image_0.2_design_layer_tachie_turbo_int8_convrot.safetensors",
+    "turbo_v2": "ming_image_0.2_design_layer_tachie_v2_clean_ultra_turbo_int8_convrot.safetensors",
+}
 _VARIANTS = {
     "model": ("diffusion_models/ming_image_0.2_design_layer", {"int8_convrot": 6.18, "bf16": 12.3}),
     "encoder": ("text_encoders/ming_image_0.2_ling_mini_2.0_layer", {"w4a8": 12.8, "int8_convrot": 19.5, "bf16": 36.7}),
@@ -43,9 +48,28 @@ def _asset(role, variant):
     }, f"decompose:{role}:{variant}")
 
 
+def _tachie_model(profile):
+    if not isinstance(profile, str) or profile not in _TACHIE_FILES:
+        raise ValueError("Unknown Tachie profile.")
+    filename = _TACHIE_FILES[profile]
+    return _unicanvas_enrich_asset({
+        "variant": profile, "size_gb": 6.18,
+        "hf_repo": "LogicalKeizaiMan/Ming-Image-0.2-Tachie-Turbo",
+        "hf_path": filename, "hf_revision": _TACHIE_REVISION,
+        "local_path": f"models/diffusion_models/{filename}",
+    }, f"decompose:tachie:{profile}")
+
+
 def _selected(payload):
+    profile = payload.get("tachie", "")
+    if profile == "":
+        model = _asset("model", payload.get("model", "int8_convrot"))
+    else:
+        model = _tachie_model(profile)
+        if payload.get("model", model["variant"]) != model["variant"]:
+            raise ValueError("Incompatible Tachie model selection.")
     return [
-        _asset("model", payload.get("model", "int8_convrot")),
+        model,
         _asset("encoder", payload.get("encoder", "w4a8")),
         _asset("vae", "bf16"),
     ]
@@ -55,10 +79,17 @@ def model_action(payload):
     if payload["action"] == "decompose_assets":
         from nodes import NODE_CLASS_MAPPINGS
 
+        profile = payload.get("tachie", "")
+        assets = {role: [_asset(role, variant) for variant in variants] for role, (_, variants) in _VARIANTS.items()
+                  if role != "model" or profile == ""}
+        required = list(_NODES)
+        if profile != "":
+            assets["model"] = [_tachie_model(profile)]
+            required.append("ModelSamplingAuraFlow")
         return {
-            "assets": {role: [_asset(role, variant) for variant in variants] for role, (_, variants) in _VARIANTS.items()},
+            "assets": assets,
             "max_layers": _MAX_LAYERS,
-            "missing_nodes": [name for name in _NODES if name not in NODE_CLASS_MAPPINGS],
+            "missing_nodes": [name for name in required if name not in NODE_CLASS_MAPPINGS],
         }
     queued = []
     for asset in _selected(payload):
@@ -92,12 +123,16 @@ def _layer_spec(raw, count, instructions=None):
     return layers
 
 
-def format_prompt(layers):
+def format_prompt(layers, *, template=False):
     count = len(layers)
-    lines = [f"Decompose this image into {count} layers with the following specifications:", "",
-             f"Number of layers: {count}"]
-    lines.extend(f"Layer {index}: {layer['name'].rstrip('. ')}. {layer['description']}"
-                 for index, layer in enumerate(layers, 1))
+    lines = [f"Decompose this image into {count} layers with the following specifications:"]
+    if not template:
+        lines.append("")
+    lines.append(f"Number of layers: {count}")
+    for index, layer in enumerate(layers, 1):
+        # Tachie body descriptions already include the subject in the editable text.
+        label = "" if template else layer["name"].rstrip(". ") + ". "
+        lines.append(f"Layer {index}: {label}{layer['description']}")
     return "\n".join(lines)
 
 
@@ -135,8 +170,10 @@ def run_decomposition(payload):
 
     count = validate_count(payload.get("layer_count"))
     draw_id = _text(payload.get("debug_id"), "job ID", 256)
-    model, encoder, vae_file = _selected(payload)
-    missing = [asset for asset in (model, encoder, vae_file) if not asset["installed"]]
+    selection = _selected(payload)
+    model, encoder, vae_file = selection
+    turbo = bool(payload.get("tachie"))
+    missing = [asset for asset in selection if not asset["installed"]]
     if missing:
         return {"missing_assets": missing}
     if any(name not in NODE_CLASS_MAPPINGS for name in _NODES):
@@ -165,13 +202,18 @@ def run_decomposition(payload):
             "model_loader": "diffusion_model", "diffusion_model_name": model["relative_name"],
             "clip_name": encoder["relative_name"], "clip_type": "lumina2", "vae_name": vae_file["relative_name"],
         })
-        unet, = _call_comfy_node("ModelSamplingFlux", model=unet, max_shift=1.15, base_shift=0.5, width=width, height=height)
-        positive, = _call_comfy_node("TextEncodeMingImageEdit", clip=clip, vae=vae, prompt=format_prompt(layers),
+        if turbo:
+            unet, = _call_comfy_node("ModelSamplingAuraFlow", model=unet, shift=3.16)
+        else:
+            unet, = _call_comfy_node("ModelSamplingFlux", model=unet, max_shift=1.15, base_shift=0.5, width=width, height=height)
+        prompt = format_prompt(layers, template=turbo and payload.get("stage") == "body")
+        positive, = _call_comfy_node("TextEncodeMingImageEdit", clip=clip, vae=vae, prompt=prompt,
                                      images={"image_1": _pil_rgba_to_image_tensor(source)})
         del clip
         negative, = _call_comfy_node("ConditioningZeroOut", conditioning=positive)
         latent, = _call_comfy_node("EmptyQwenImageLayeredLatentImage", width=width, height=height, layers=count, batch_size=1)
-        sampled = _sample_generation_latent_default(unet, positive, negative, latent, 1234, 12, 2.0,
+        steps, cfg = (6, 1.0) if turbo else (12, 2.0)
+        sampled = _sample_generation_latent_default(unet, positive, negative, latent, 1234, steps, cfg,
                                                     "euler", "simple", 1.0, {}, draw_id)
         del unet, positive, negative, latent
         _set_draw_progress(draw_id, "decoding", 0.89, message="Decoding transparent layers")

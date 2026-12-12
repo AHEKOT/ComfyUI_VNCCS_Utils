@@ -17,53 +17,119 @@ def layer(name, role="part", paired=False):
     return dict(name=name, description=f"Visible {name}", role=role, paired=paired)
 
 
-def test_plans_are_specific_to_the_image_and_expansion_is_per_parent():
+def test_body_templates_keep_both_arms_separate_and_shoes_with_legs():
+    from _flow_test.flow import _flow_plan
+    from _flow_test.unicanvas.decompose import format_prompt
+
+    features = dict(accessories=None, front_hair="Brown fringe", brows="Thin arches", eyes="Amber irises",
+                    mouth="Closed line", skin="Warm oval face", arms="White puff sleeves and bare hands",
+                    torso="White sailor shirt with scarlet ribbon and blue pleats",
+                    legs="White sneakers with red laces", back_hair="Short brown bob", background="White")
+    for profile in ("turbo", "turbo_v2"):
+        layers = _flow_plan(json.dumps(features), "body", profile, False)
+        assert len(layers) == 10
+        assert layers[0]["role"] == "discard"
+        assert [p["name"] for p in layers if p["role"] == "part"] == [
+            "Arms, Sleeves and Hands", "Torso, Clothing and Lower Body"]
+        prompt = format_prompt(layers, template=True).splitlines()
+        assert prompt[8].startswith("Layer 7: Both arms") and "puff sleeves" in prompt[8]
+        assert "both complete legs" in prompt[9] and "red laces" in prompt[9] and "scarlet" in prompt[9]
+        assert ("above the collar" in prompt[3]) == (profile == "turbo")
+        assert ("without arms" in prompt[9]) == (profile == "turbo_v2")
+        assert prompt[-1].startswith("Layer 10: Remaining background")
+    features.update(rear_name="Fins", rear="Violet fins", rear_pair=True, long_hair=True,
+                    back_hair="A waist-length braid", arms="Single left sleeve and grey glove")
+    layers = _flow_plan(json.dumps(features), "body", "turbo_v2", True)
+    assert "Both arms" not in layers[6]["description"]
+    assert len(layers) == 11 and layers[8]["role"] == "part"
+    assert layers[9]["description"].startswith("Both Fins")
+    assert "transparent" in layers[-1]["description"]
+
+
+@pytest.mark.parametrize("arms", [
+    {"left": "White sleeve " * 65, "right": {"cuff": "gold trim"}},
+    ["White sleeve", "gold trim"],
+    "White sleeve with gold trim " * 40,
+])
+def test_structured_or_long_arm_descriptions_stay_in_the_body_plan(arms):
+    from _flow_test.flow import _flow_plan
+    from _flow_test.unicanvas.decompose import _layer_spec
+
+    features = dict(accessories=None, front_hair=None, brows=None, eyes=None, mouth=None,
+                    skin="Face", arms=arms, torso="Jacket", legs="Boots", back_hair=None)
+    for profile in ("turbo", "turbo_v2"):
+        layers = _flow_plan(json.dumps(features), "body", profile, False)
+        assert layers[6]["role"] == "part"
+        caption = _layer_spec(layers, len(layers))[6]["description"]
+        assert "Both arms" in caption and "White sleeve" in caption and "gold trim" in caption
+
+
+def test_standard_missing_arms_requires_correction_and_caption_keeps_pair():
+    from _flow_test.flow import _flow_plan, _ensure_pairs
+
+    draft = [layer("Head", "head"), layer("White shirt"), layer("Blue skirt"), layer("Legs")]
+    with pytest.raises(ValueError, match="Missing Arms"):
+        _flow_plan(json.dumps(draft), "body", "", False)
+    draft.append(layer("Arms, Sleeves and Hands", paired=True))
+    plan = _flow_plan(json.dumps(draft), "body", "", False)
+    assert plan[2]["name"] == "Arms, Sleeves and Hands"
+    plan[2]["description"] = "Pale skin and blue cuffs."
+    _ensure_pairs(plan)
+    assert plan[2]["description"] == "Both arms, sleeves and hands. Pale skin and blue cuffs."
+
+
+def test_body_pairs_keep_one_parent_and_split_after_detail_generation():
     plan = parse_plan(json.dumps([layer("Head", "head"), layer("Jacket"), layer("Fins", paired=True)]), "body")
     assert [item["name"] for item in plan] == ["Head", "Jacket", "Fins", "Background"]
-    for pair in ["Sleeves", "Upper wings", "Fins"]:
+    assert "split" not in plan[2]
+    for pair in ["Sleeves", "Upper Wings", "Fins"]:
         answer = json.dumps([layer(pair, paired=True), layer("Pin")])
         children = parse_plan("<think>analysis</think>\n```json\n" + answer + "\n```", "detail")
-        assert [item["name"] for item in children] == [f"Left {pair}", f"Right {pair}", "Pin", "Background"]
-        assert "viewer's left" in children[0]["description"]
-        assert "viewer's right" in children[1]["description"]
+        assert [item["name"] for item in children] == [pair, "Pin", "Background"]
+        assert children[0]["split"] == pair[:-1]
 
 
-def test_explicit_eye_sides_are_not_split_again():
+def test_explicit_sides_merge_before_captioning_and_keep_distinct_colors():
     eyes = [layer("left_eye", paired=True), layer("right_eye", paired=True)]
     eyes[0]["description"] = "The left eye with blue iris."
-    eyes[1]["description"] = "The right eye, symmetrical to the left eye."
+    eyes[1]["description"] = "The right eye with amber iris."
     plan = parse_plan(json.dumps(eyes + [layer("Eyebrow", paired=True)]), "head")
-    assert plan[:2] == [{k: v for k, v in eye.items() if k != "paired"} for eye in eyes]
-    assert [p["name"] for p in plan[2:]] == ["Left Eyebrow", "Right Eyebrow", "Background"]
+    assert [p["name"] for p in plan] == ["Eyes", "Eyebrows", "Background"]
+    assert [p["split"] for p in plan[:2]] == ["Eye", "Eyebrow"]
+    assert "blue" in plan[0]["description"] and "amber" in plan[0]["description"]
 
 
-def test_portrait_eye_groups_split_even_without_pair_flags():
+def test_portrait_depth_and_grouped_eye_layers_without_pair_flags():
     plan = parse_plan(json.dumps([
-        layer("face"),
+        layer("Face Base"), layer("Back Hair"), layer("mouth"), layer("Nose"),
         {"name": "eyes", "description": "both blue eyes with visible irises, pupils, and eye whites"},
         dict(layer("eyebrows"), description="dark eyebrows above both eyes"),
-        dict(layer("lashes"), description="long eyelashes on both eyes"),
-        layer("hair"), layer("hood"), layer("neck", "discard"),
+        layer("hair"), layer("hood"), layer("Discard"),
     ]), "head")
     assert [p["name"] for p in plan] == [
-        "face", "Left eye", "Right eye", "Left eyebrow", "Right eyebrow",
-        "Left lashes", "Right lashes", "hair", "hood", "neck", "Background",
+        "Headwear", "Front Hair", "Eyes", "Eyebrows", "Nose", "Mouth",
+        "Head (Source Base)", "Back Hair", "Neck and Clothing", "Background",
     ]
-    for item in plan[1:7]:
-        assert "viewer's " + item["name"].split()[0].lower() in item["description"]
-        assert "both" not in item["description"] and "eyes" not in item["description"]
-    assert "blue eye" in plan[1]["description"]
+    assert [p["split"] for p in plan if "split" in p] == ["Eye", "Eyebrow"]
+    assert "both blue eyes" in plan[2]["description"]
+    assert plan[-2]["role"] == "discard"
 
 
-def test_only_visible_eye_and_individual_eye_components():
+def test_eye_components_occlude_in_the_right_order_and_a_lone_eye_stays_single():
     plan = parse_plan(json.dumps([
-        dict(layer("eyes"), description="Only the left eye is visible"),
-        layer("irises"), layer("eye_whites"), layer("upper lashes"),
+        layer("face"), layer("eye_whites"), layer("irises"), layer("upper lashes"),
     ]), "head")
-    assert [p["name"] for p in plan] == [
-        "eyes", "Left iris", "Right iris", "Left eye white", "Right eye white",
-        "Left upper lashes", "Right upper lashes", "Background",
-    ]
+    assert [p["split"] for p in plan[:3]] == ["Upper Eyelashes", "Iris", "Eye White"]
+    lone = dict(layer("eyes"), description="Only the left eye is visible")
+    assert "split" not in parse_plan(json.dumps([lone]), "head")[0]
+
+
+def test_overlapping_parts_keep_depth_and_combined_hair_and_hood_require_replanning():
+    plan = parse_plan(json.dumps([layer("Near Leg"), layer("Far Leg")]), "detail")
+    assert [p["name"] for p in plan] == ["Near Leg", "Far Leg", "Background"]
+    assert all("split" not in p for p in plan)
+    with pytest.raises(ValueError, match="headwear"):
+        parse_plan(json.dumps([layer("Hair and Hood"), layer("Face Base")]), "head")
 
 
 @pytest.mark.parametrize("name", ["Hand.R", "leftSleeve", "Forearm (Left)", "arm_right", "EyeL"])
@@ -78,10 +144,10 @@ def test_side_in_description_prevents_inventing_a_counterpart():
 
 
 def test_reserved_background_and_pair_budget():
-    pairs = [layer(str(i), paired=True) for i in range(7)]
+    pairs = [layer(str(i), paired=True) for i in range(14)]
     assert len(parse_plan(json.dumps(pairs + [layer("Trim")]), "detail")) == 16
     with pytest.raises(ValueError):
-        parse_plan(json.dumps(pairs + [layer("Cuffs", paired=True)]), "detail")
+        parse_plan(json.dumps(pairs + [layer("Trim"), layer("Cuffs", paired=True)]), "detail")
     with pytest.raises(ValueError, match="alignment"):
         parse_plan(json.dumps([layer("Jacket")]), "body")
     with pytest.raises(ValueError):
@@ -130,24 +196,27 @@ def test_planner_recovers_from_an_oversized_response_without_running_ming(monkey
     monkeypatch.setattr(uc.draw, "draw_model_operation", lambda job: nullcontext())
     monkeypatch.setattr(prompt_enhance, "resolve_enhance_clip_name", lambda: "fixture")
     monkeypatch.setattr(prompt_enhance, "load_enhance_clip", lambda name: name)
-    answers = iter([[layer(str(n), paired=True) for n in range(8)], [layer("Fin", paired=True)],
-                    {"2": "A pointed violet fin on the right with a white tip.",
-                     "1": "A rounded blue fin on the left with two dark stripes.",
-                     "3": "Transparent space around the fins."}])
+    answers = iter([[layer(str(n), paired=True) for n in range(16)], [layer("Fins", paired=True)],
+                    {"2": "Transparent space around the fins.",
+                     "1": "Two fins, blue on the left and violet on the right."}])
 
     def predict(clip, prompt, system, images):
-        assert images[0].getpixel((0, 0)) == (136, 136, 136)
+        assert images[0].mode == "RGB"
+        assert images[0].getpixel((0, 0)) == (12, 35, 72)
+        assert images[0].getpixel((1, 1)) == (180, 55, 36)
         return json.dumps(next(answers))
 
     monkeypatch.setattr(prompt_enhance, "generate_text", predict)
-    image = uc.imaging._encode_png_data_url(Image.new("RGBA", (64, 64)))
+    cutout = Image.new("RGBA", (64, 64), (12, 35, 72, 0))
+    cutout.putpixel((1, 1), (180, 55, 36, 128))
+    image = uc.imaging._encode_png_data_url(cutout)
     result = plan_layers({"stage": "detail", "parent": "Fins", "image": image, "debug_id": "test"})
-    assert [p["name"] for p in result["layers"]] == ["Left Fin", "Right Fin", "Background"]
+    assert [p["name"] for p in result["layers"]] == ["Fins", "Background"]
+    assert result["layers"][0]["split"] == "Fin"
     from _flow_test.unicanvas.decompose import format_prompt
     prompt = format_prompt(result["layers"])
-    assert "Layer 1: Left Fin. A rounded blue fin on the left with two dark stripes." in prompt
-    assert "Layer 2: Right Fin. A pointed violet fin on the right with a white tip." in prompt
-    assert "Layer 3: Background. Transparent space around the fins." in prompt
+    assert "Layer 1: Fins. Two fins, blue on the left and violet on the right." in prompt
+    assert "Layer 2: Background. Transparent space around the fins." in prompt
 
 
 def test_malformed_captions_keep_draft_and_side_assignments(monkeypatch):
@@ -157,7 +226,7 @@ def test_malformed_captions_keep_draft_and_side_assignments(monkeypatch):
     plan = parse_plan(json.dumps([layer("Eyes"), layer("Neck", "discard")]), "head")
     original = [p.copy() for p in plan]
     image = Image.new("RGB", (64, 64), "white")
-    for answer in ("invalid", '{"0":"Wrong index"}', '{"1":"","2":null,"3":"Neck","4":{}}'):
+    for answer in ("invalid", '{"0":"Wrong index"}', '{"1":"","2":null,"3":{}}'):
         monkeypatch.setattr(prompt_enhance, "generate_text", lambda *args: answer)
         _describe_layers(None, image, plan, "head", False)
         assert plan == original

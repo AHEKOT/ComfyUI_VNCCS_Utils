@@ -1,5 +1,5 @@
 import { api } from "../../../scripts/api.js";
-import { request } from "./runtime.mjs";
+import { request } from "./runtime.mjs?v=20261212-tachie";
 
 const traits = [
     ["race", "Race"], ["skin_color", "Skin"], ["body", "Body"], ["breast_size", "Breast size"],

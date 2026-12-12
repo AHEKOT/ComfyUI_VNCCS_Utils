@@ -1,6 +1,6 @@
 import { PoseStudioWidget } from "../vnccs_pose_studio.js";
 import { composePoseReference } from "../unicanvas/pose_state.mjs";
-import { surface } from "./layers.mjs";
+import { surface } from "./layers.mjs?v=20261212-tachie";
 
 const portraitSpan = 1.35, portraitCenter = 0.64;
 export const portraitFraming = `${portraitSpan}:${portraitCenter}`;
@@ -38,7 +38,15 @@ function setAPose(viewer) {
     viewer.updateIKEffectorPositions();
 }
 
-export async function captureFrames(reference, sizes, signal, report) {
+export function creatorMannequin(source, state) {
+    // Earlier Flow versions stored only the dimensions and name for generated references.
+    if (!source.created && !(source.width && state.name === "New character" && !state.library)) return null;
+    const { age, sex } = state.character;
+    const gender = sex === "male" ? 1 : sex === "female" ? 0 : NaN;
+    return { age: Number(age), gender, signature: age + "|" + gender };
+}
+
+export async function captureFrames(reference, sizes, signal, report, creator) {
     const node = { id: "flow_" + Date.now(), size: [900, 740], widgets: [{ name: "pose_data", value: "{}" }] };
     const studio = new PoseStudioWidget(node, { embedded: true });
     Object.assign(studio.container.style, { position: "fixed", left: "-12000px", top: "0",
@@ -49,6 +57,8 @@ export async function captureFrames(reference, sizes, signal, report) {
         report("Loading Pose Studio");
         studio.applyCapturedImageSize(sizes[0].width, sizes[0].height);
         await studio.loadModel(false);
+        signal.throwIfAborted();
+        if (creator) studio.applyExternalCharacterCreatorValues(creator, { initial: true });
         await studio.awaitReadyForCompositeCapture();
         signal.throwIfAborted();
         report("Matching body proportions · SAM 3D Body");
@@ -66,6 +76,7 @@ export async function captureFrames(reference, sizes, signal, report) {
                 0, 0, { hideReference: true });
             if (!image) throw new Error("Pose Studio capture failed.");
             return { ...size, image, positive: studio.generatePromptFromLights(studio.lightParams),
+                ...(creator ? { creatorSignature: creator.signature } : {}),
                 ...(index === 1 ? { framing: portraitFraming } : {}) };
         });
     } finally {

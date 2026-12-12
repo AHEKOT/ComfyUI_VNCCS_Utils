@@ -1,5 +1,5 @@
 import { app } from "../../scripts/app.js";
-import { FlowStudio } from "./flow/studio.mjs";
+import { FlowStudio } from "./flow/studio.mjs?v=20261212-ming-selection";
 
 const minimum = [1020, 900];
 

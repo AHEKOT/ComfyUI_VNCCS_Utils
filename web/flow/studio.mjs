@@ -1,15 +1,25 @@
-import { creatorTools, attributes, resolutionControl, mountStyles } from "./creator.mjs";
+import { creatorTools, attributes, resolutionControl, mountStyles } from "./creator.mjs?v=20261212-tachie";
 import { enableUniCanvasGraphNavigationForwarding } from "../vnccs_unicanvas.js";
 import { installCustomSelects } from "../shared/custom_select.mjs?v=20261104-scaled-menu";
-import { captureFrames, portraitFraming } from "./pose.mjs";
-import { assemble, fitImage, psdDocument } from "./layers.mjs";
+import { captureFrames, creatorMannequin, portraitFraming } from "./pose.mjs?v=20261212-creator";
+import { assemble, fitImage, psdDocument } from "./layers.mjs?v=20261212-tachie";
 import { catalog, draw, modelOptions, modes, request, loadPixels, ming, newId, separate,
-    sizes, sourceImage, spriteCatalog, storePixels, uc } from "./runtime.mjs";
-import { layout, icon } from "./layout.mjs";
+    sizes, sourceImage, spriteCatalog, storePixels, uc } from "./runtime.mjs?v=20261212-ming-plans";
+import { layout, icon } from "./layout.mjs?v=20261212-layer-grid";
 
 const titles = ["Character", "A-pose", "Portrait", "Head", "Body", "Details", "Result"];
 const icons = ["user", "pose", "portrait", "head", "body", "detail", "layers"];
 const stages = ["source", "full", "portrait", "head", "body", "detail"];
+const mingModels = [
+    ["", "Ming 0.2 · Standard"],
+    ["turbo", "Tachie Turbo · Classic V1"],
+    ["turbo_v2", "Tachie · Clean V2 Ultra-Turbo"],
+];
+
+function mingProfile(models, stage) {
+    // An explicit Standard ("") overrides the preceding stage.
+    return models[stage] ?? (stage === "detail" ? models.body : undefined) ?? models.head ?? "";
+}
 
 function element(tag, className = "", text = "") {
     const el = document.createElement(tag);
@@ -34,7 +44,7 @@ function button(label, fn, symbol, cls = "") {
 
 function initialState() {
     return { version: 1, page: 0, name: "", mode: "qi2", sourceMode: "VNCCS", profiles: {}, styles: {},
-        character: { sex: "female", age: 25 }, refs: {}, plans: {}, hidden: [] };
+        character: { sex: "female", age: 25 }, refs: {}, plans: {}, mingModels: {}, hidden: [] };
 }
 
 function parseState(raw) {
@@ -45,6 +55,12 @@ function parseState(raw) {
         !Object.hasOwn(modes, state.mode) || !Array.isArray(state.hidden) ||
         !["refs", "plans", "profiles", "styles"].every(k => state[k] && typeof state[k] === "object" && !Array.isArray(state[k])))
         throw new Error("Cannot restore this Flow state.");
+    const saved = state.mingModels ?? { head: state.tachie === "turbo_lora" ? "turbo" : state.tachie };
+    state.mingModels = {};
+    for (const key of ["head", "body", "detail"]) {
+        if (mingModels.some(([id]) => id === saved[key])) state.mingModels[key] = saved[key];
+    }
+    delete state.tachie;
     state.character ||= { sex: "female", age: 25, additional_details: state.description || "" };
     delete state.description;
     delete state.prompts;
@@ -110,6 +126,7 @@ export class FlowStudio {
         stage.onlostpointercapture = () => { drag = null; };
         this.observer = new ResizeObserver(() => {
             uc.updateMainUIScale.call(this);
+            this.layoutLayers();
             this.layoutComposite();
         });
         this.observer.observe(this.container);
@@ -119,6 +136,7 @@ export class FlowStudio {
 
     async restore() {
         this.cancel();
+        this.mingCards?.abort();
         this.loading?.abort();
         const controller = this.loading = new AbortController();
         const { signal } = controller;
@@ -230,7 +248,9 @@ export class FlowStudio {
                 }
             },
         };
-        this.content.inert = this.$("nav").inert = true;
+        // Lock the layer editor while leaving its scroll container interactive.
+        const controls = this.content.querySelector(".layer-plan") || this.content;
+        controls.inert = this.$("nav").inert = true;
         this.actions(button("Stop", () => {
             this.cancel();
             this.render();
@@ -255,6 +275,7 @@ export class FlowStudio {
         this._disposed = true;
         this.creatorUI?.dispose();
         this.wizard?.remove();
+        this.mingCards?.abort();
         this.loading?.abort();
         this.cancel();
         this.observer.disconnect();
@@ -305,6 +326,7 @@ export class FlowStudio {
     }
 
     render({ entering = false } = {}) {
+        this.mingCards?.abort();
         this.creatorUI?.dispose();
         this.creatorUI = null;
         this.wizard?.remove();
@@ -342,7 +364,7 @@ export class FlowStudio {
         }
         else if (p <= 2) this.pose(p, entering);
         else if (p === 6) this.result();
-        else this.layers(p, entering);
+        else this.layers(p);
     }
 
     select(label, entries, value, change) {
@@ -564,7 +586,7 @@ export class FlowStudio {
                     mode: s.mode, character_info: info, costume_info: s.costume,
                 }, job.signal);
                 const result = await draw(this.data, s.mode, { ...s.profiles[s.mode], negative }, positive, job);
-                await this.commit("source", result, job);
+                await this.commit("source", { ...result, created: true }, job);
                 this.sprites = s.library = null;
                 s.name = "New character";
             }, "spark"));
@@ -574,7 +596,8 @@ export class FlowStudio {
         if (m.source && (s.sourceMode !== "VNCCS" || libraryMatches)) {
             if (m.frames) actions.push(button("A-pose", () => this.go(1), "next"));
             else actions.push(this.primary("Prepare poses", async job => {
-                const captures = await captureFrames(m.source.image, sizes(s.profiles.qi2), job.signal, job.report);
+                const captures = await captureFrames(m.source.image, sizes(s.profiles.qi2), job.signal, job.report,
+                    creatorMannequin(m.source, s));
                 await this.commit("frames", captures, job);
                 s.page = 1;
             }));
@@ -595,18 +618,20 @@ export class FlowStudio {
         }
         wrap.append(samples);
         this.settings(wrap, "qi2");
-        if (page === 2 && capture.framing !== portraitFraming) {
+        const creator = creatorMannequin(m.source, s);
+        const refit = creator && capture.creatorSignature !== creator.signature;
+        if (refit || (page === 2 && capture.framing !== portraitFraming)) {
             const refresh = async job => {
-                const [, portrait] = await captureFrames(m.source.image, sizes(s.profiles.qi2), job.signal, job.report);
-                // Refresh the guide only. Keep the A-pose and existing artwork until a new draw succeeds.
-                const frames = [m.frames[0], portrait];
+                const frames = await captureFrames(m.source.image, sizes(s.profiles.qi2), job.signal, job.report, creator);
+                // Keep existing artwork and preserve the full guide on portrait-only framing changes.
+                if (!refit) frames[0] = m.frames[0];
                 const id = await storePixels(frames, job.signal);
                 job.signal.throwIfAborted();
                 m.frames = frames;
                 s.refs.frames = id;
             };
             if (entering) void this.perform(refresh);
-            else this.actions(this.primary("Prepare portrait", refresh));
+            else this.actions(this.primary(refit ? "Prepare poses" : "Prepare portrait", refresh));
             return;
         }
         this.actions(this.primary("Generate " + titles[page].toLowerCase(), async job => {
@@ -625,9 +650,135 @@ export class FlowStudio {
         return [{ ...(page === 3 ? m.portrait : m.full), index: 0, name: page === 3 ? "Portrait" : "Full body" }];
     }
 
-    layers(page, entering) {
+    mingSettings(wrap, key) {
+        const models = this.state.mingModels;
+        this.mingCards = new AbortController();
+        const { signal } = this.mingCards;
+        const cls = "vnccs-creator-model-card";
+        const list = element("div", cls + "-list ming-models" + (this.tools ? "" : " fallback"));
+        const picker = element("div", "vnccs-creator-model-picker");
+        picker.dataset.mode = picker.dataset.sakuraFocusGroup = "ming";
+        const menu = element("div", "vnccs-creator-model-picker-menu");
+        menu.dataset.sakuraScroll = "model-picker-ming";
+        const group = element("div", "vnccs-creator-model-picker-group");
+        group.append(element("div", "vnccs-creator-model-picker-group-title", "VNCCS Models"));
+        menu.append(group);
+        picker.append(menu);
+        list.append(picker);
+        wrap.append(list);
+        this.creatorUI = this.tools?.createSakuraInteractions(list, this.node);
+        const entries = new Map();
+        const select = profile => {
+            const changed = profile !== mingProfile(models, key);
+            models[key] = profile;
+            if (changed) {
+                this.go(this.state.page, true);
+                return;
+            }
+            picker.classList.remove("is-open");
+            const head = entries.get(profile).head;
+            head.ariaExpanded = "false";
+            head.focus({ preventScroll: true });
+            this.sync();
+        };
+        for (const [profile, name] of mingModels) {
+            const selected = profile === mingProfile(models, key);
+            let checked = false;
+            function makeCard(head) {
+                const card = element("div", cls);
+                card.classList.toggle("is-picker-head", head);
+                card.classList.toggle("is-selected", head || selected);
+                card.dataset.focusKey = "ming-" + profile + (head ? "-head" : "-option");
+                card.role = "button";
+                card.tabIndex = 0;
+                card.ariaLabel = name;
+                if (head) {
+                    card.dataset.sakuraFocusDefault = "true";
+                    card.ariaExpanded = "false";
+                    card.onclick = () => { card.ariaExpanded = String(picker.classList.toggle("is-open")); };
+                } else {
+                    card.ariaPressed = String(selected);
+                    card.onclick = () => select(profile);
+                }
+                card.onkeydown = event => {
+                    if (event.target !== card || !["Enter", " "].includes(event.key)) return;
+                    event.preventDefault();
+                    if (!event.repeat) card.click();
+                };
+                const top = element("div", cls + "-top");
+                const badge = element("span", cls + "-badge");
+                const status = element("div", cls + "-status", "Checking…");
+                status.role = "status";
+                top.append(badge, element("div", cls + "-name", name), status);
+                const desc = element("div", cls + "-desc");
+                const actions = element("div", cls + "-actions");
+                const download = button("Download", () => refresh(checked), null, cls + "-download");
+                actions.hidden = true;
+                actions.append(download);
+                card.append(top, desc, actions);
+                return { card, badge, status, desc, actions, download };
+            }
+            const head = makeCard(true), option = makeCard(false);
+            const cards = [head, option];
+            if (selected) picker.prepend(head.card);
+            group.append(option.card);
+            const show = (text, kind) => {
+                for (const { badge, status } of cards) {
+                    badge.className = cls + "-badge " + kind;
+                    status.className = cls + "-status " + kind;
+                    status.textContent = text;
+                }
+            };
+            function update({ model, missing, active, failed }, install) {
+                checked = true;
+                const variant = (profile || model.variant === "int8_convrot") ? "INT8 ConvRot" : model.variant.toUpperCase();
+                const size = missing.reduce((total, a) => total + (a.size_gb || 0), 0);
+                let description = variant + (model.size_gb ? " · " + model.size_gb + " GB" : "");
+                if (model.installed && missing.length) {
+                    const files = missing.map(a => a.local_path?.includes("/vae/") ? "VAE" : "text encoder");
+                    description += " · Missing " + files.join(", ");
+                }
+                for (const { card, desc, actions, download } of cards) {
+                    card.classList.toggle("is-installed", model.installed);
+                    card.classList.toggle("is-missing", !model.installed);
+                    desc.textContent = failed?.message || description;
+                    actions.hidden = !missing.length;
+                    download.disabled = !!active || (install && !!missing.length);
+                    download.textContent = "Download";
+                    download.title = size ? "Download · " + size.toFixed(2) + " GB" : "Download";
+                }
+                if (active) show(active.status === "queued" ? "Queued" : "Downloading " + Math.floor(active.progress || 0) + "%", "progress");
+                else if (install && missing.length) show("Queued", "progress");
+                else if (failed) show("Error", "missing");
+                else if (model.installed) show("Installed", "ok");
+                else show("Missing", "missing");
+            }
+            entries.set(profile, { head: head.card, update });
+            async function refresh(install) {
+                for (const { download } of cards) download.disabled = true;
+                show(install ? "Queued" : "Checking…", "progress");
+                try {
+                    await ming({ signal }, profile, { install, onStatus: data => update(data, install) });
+                } catch (error) {
+                    if (signal.aborted) return;
+                    show(install ? "Download failed" : "Check failed", "missing");
+                    for (const { desc, actions, download } of cards) {
+                        desc.textContent = error.message;
+                        actions.hidden = download.disabled = false;
+                        if (!install) download.title = download.textContent = "Retry";
+                    }
+                }
+            }
+            void refresh(false);
+        }
+        return data => entries.get(mingProfile(models, key)).update(data, true);
+    }
+
+    layers(page) {
         const s = this.state, key = stages[page], inputs = this.inputs(page);
-        const plans = s.plans[key];
+        const profile = mingProfile(s.mingModels, key);
+        const planKey = profile || "standard";
+        const plans = s.plans[key]?.[planKey];
         const done = page === 5 ? this.complete() : this.media[key];
         if (done && !this.review) {
             this.board(page);
@@ -635,9 +786,11 @@ export class FlowStudio {
                 button(["Body layers", "Detail layers", "View result"][page - 3], () => this.go(page + 1), "next", "primary"));
             return;
         }
-        this.heading(titles[page] + " layer plan", plans ? "LLM proposal" : "Visual analysis");
-        const wrap = element("div", "wrap");
+        this.heading(titles[page] + " layer plan", plans ? "LLM proposal" : "Ming model");
+        const wrap = element("div", "wrap layer-plan");
         this.content.append(wrap);
+        const onStatus = this.mingSettings(wrap, key);
+        const back = done && button("Back", () => this.go(page));
         const analyze = async job => {
             const proposed = {};
             this.heading(titles[page] + " layer plan", "Visual analysis");
@@ -662,19 +815,19 @@ export class FlowStudio {
                 const label = "Analyzing " + parent.name + " · " + (i + 1) + "/" + inputs.length;
                 const data = await job.run(label, debug_id => {
                     job.report(label, i / inputs.length);
-                    return request("flow/plan", { debug_id, stage: key, parent: parent.name, image: parent.image }, job.signal);
+                    return request("flow/plan", { debug_id, stage: key, tachie: profile, parent: parent.name, image: parent.image }, job.signal);
                 }, false);
                 proposed[parent.index] = data.layers;
                 group.classList.remove("active");
                 status.textContent = data.layers.map(layer => layer.name).join(" · ");
             }
-            s.plans[key] = proposed;
+            // Keep reviewed edits per model. Old unversioned drafts cannot identify their template.
+            if (!s.plans[key] || Object.hasOwn(s.plans[key], 0)) s.plans[key] = {};
+            s.plans[key][planKey] = proposed;
             this.review = true;
         };
         if (!plans) {
-            // Stop and errors also render this view. Only entering the tab starts a new job.
-            if (entering) void this.perform(analyze);
-            else this.actions(this.primary("Retry analysis", analyze, "spark"));
+            this.actions(back, this.primary("Analyze", analyze, "spark"));
             return;
         }
         wrap.append(element("p", "", "Review the prompts before running Ming. Guide and background layers are excluded from the PSD."));
@@ -692,7 +845,7 @@ export class FlowStudio {
         }
         const confirm = this.primary("Confirm & generate", async job => {
             if (inputs.some(p => plans[p.index].some(spec => !spec.description.trim()))) throw new Error("Complete the layer descriptions.");
-            const selection = await ming(job);
+            const selection = await ming(job, profile, { onStatus });
             // Keep the last complete set intact until all of its replacements are ready.
             const pending = { body: this.media.body, head: this.media.head, full: this.media.full };
             const refs = {};
@@ -702,7 +855,7 @@ export class FlowStudio {
                 const label = "Separating " + parent.name + " · " + (i + 1) + "/" + inputs.length;
                 const specs = plans[parent.index];
                 const cacheKey = page === 5 ? "detail_" + parent.index : key;
-                const { parts, skipped } = await separate(job, selection, parent, specs, label);
+                const { parts, skipped } = await separate(job, selection, parent, specs, label, key);
                 empty.push(...skipped.map(name => page === 5 ? parent.name + " / " + name : name));
                 if (page === 5) {
                     pending[cacheKey] = parts;
@@ -726,8 +879,7 @@ export class FlowStudio {
             if (empty.length) job.notice = "Skipped empty layers · " + empty.join(", ");
             this.review = false;
         }, "spark");
-        this.actions(done && button("Back", () => this.go(page)),
-            button("Analyze again", () => this.perform(analyze), "spark"), confirm);
+        this.actions(back, button("Analyze again", () => this.perform(analyze), "spark"), confirm);
     }
 
     tile(layer, parent, count) {
@@ -753,9 +905,20 @@ export class FlowStudio {
         return tile;
     }
 
+    layoutLayers() {
+        const board = this.content.querySelector(".board.flat");
+        if (!board?.clientWidth || !board.clientHeight || !board.children.length) return;
+        const count = board.children.length;
+        // Balance the rows while keeping previews large enough to read on narrow nodes.
+        const ideal = Math.ceil(Math.sqrt(count * board.clientWidth / board.clientHeight));
+        const limit = Math.max(1, Math.floor((board.clientWidth - 2 * 14 + 10) / (165 + 10)));
+        const rows = Math.ceil(count / Math.min(ideal, limit));
+        board.style.setProperty("--columns", Math.ceil(count / rows));
+    }
+
     board(page, active, m = this.media) {
-        const board = element("div", "board");
-        const previous = this.content.scrollLeft;
+        const board = element("div", page === 5 ? "board" : "board flat");
+        const previous = this.content.scrollTop;
         this.content.replaceChildren(board);
         const parents = page === 3 ? m.head : m.body;
         const composition = page === 5 && this.complete(m) ? this.composition(m) : null;
@@ -773,8 +936,10 @@ export class FlowStudio {
             board.append(column);
             total += children.length;
             children.forEach(part => column.append(this.tile(part)));
-            if (i === active) this.content.scrollLeft = Math.max(previous, column.offsetLeft - board.offsetLeft - 12);
         }
+        this.layoutLayers();
+        this.content.scrollTop = page === 5 && active !== undefined
+            ? Math.max(previous, board.children[active].offsetTop - board.offsetTop - 14) : 0;
         this.heading(page === 5 ? "Layer breakdown" : titles[page] + " layers",
             total ? parents.length + " groups · " + total + " layers" : parents.length + " layers");
         if (active !== undefined && !matchMedia("(prefers-reduced-motion: reduce)").matches) {

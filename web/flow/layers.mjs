@@ -28,19 +28,93 @@ function alphaBounds(canvas) {
     return right < 0 ? null : { left, top, width: right - left + 1, height: bottom - top + 1 };
 }
 
-export function cropLayer(image, spec, rect) {
-    const canvas = surface(image.width, image.height);
-    canvas.getContext("2d").drawImage(image, 0, 0);
-    const box = alphaBounds(canvas);
-    if (!box) return null;
+// Identify the two main islands in a paired layer. Keep disconnected highlights
+// and strokes with their side, even if the pair is off-center in the portrait.
+export function splitPair({ data, width, height }) {
+    const ids = new Int32Array(width * height);
+    const queue = new Int32Array(ids.length);
+    const islands = [null];
+    let first, second;
+    for (let start = 0; start < ids.length; start++) {
+        if (ids[start] || data[4 * start + 3] <= 8) continue;
+        const id = islands.length;
+        let count = 1, sumX = 0, sumY = 0, minX = width, maxX = -1;
+        queue[0] = start;
+        ids[start] = id;
+        for (let i = 0; i < count; i++) {
+            const at = queue[i], x = at % width, y = Math.floor(at / width);
+            sumX += x;
+            sumY += y;
+            minX = Math.min(minX, x);
+            maxX = Math.max(maxX, x);
+            for (let row = Math.max(0, y - 1); row <= Math.min(height - 1, y + 1); row++) {
+                for (let col = Math.max(0, x - 1); col <= Math.min(width - 1, x + 1); col++) {
+                    const next = row * width + col;
+                    if (ids[next] || data[4 * next + 3] <= 8) continue;
+                    ids[next] = id;
+                    queue[count++] = next;
+                }
+            }
+        }
+        const island = { x: sumX / count, y: sumY / count, count, minX, maxX };
+        islands.push(island);
+        if (!first || count > first.count) {
+            second = first;
+            first = island;
+        } else if (!second || count > second.count) second = island;
+    }
+
+    // A lone eye with a speck or two vertically stacked strokes is not a pair.
+    if (!second || second.count < first.count * 0.08) return null;
+    const [left, right] = first.x < second.x ? [first, second] : [second, first];
+    if (left.maxX >= right.minX || right.x - left.x <= Math.abs(right.y - left.y)) return null;
+    const middle = (left.x + right.x) / 2;
+    const sides = [new Uint8ClampedArray(data.length), new Uint8ClampedArray(data.length)];
+    for (let i = 0; i < ids.length; i++) {
+        const offset = i * 4;
+        if (!data[offset + 3]) continue;
+        const x = islands[ids[i]]?.x ?? i % width;
+        const side = sides[x < middle ? 0 : 1];
+        side[offset] = data[offset];
+        side[offset + 1] = data[offset + 1];
+        side[offset + 2] = data[offset + 2];
+        side[offset + 3] = data[offset + 3];
+    }
+    return sides;
+}
+
+function cropLayer(canvas, box, spec, rect) {
     const { left, top, width, height } = box;
     const crop = surface(width, height);
     crop.getContext("2d").drawImage(canvas, left, top, width, height, 0, 0, width, height);
-    const sx = rect.width / image.width, sy = rect.height / image.height;
+    const sx = rect.width / canvas.width, sy = rect.height / canvas.height;
     return {
         name: spec.name, role: spec.role, image: crop.toDataURL(),
         rect: { x: rect.x + left * sx, y: rect.y + top * sy, width: width * sx, height: height * sy },
     };
+}
+
+export function extractParts(image, spec, rect) {
+    const canvas = surface(image.width, image.height);
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(image, 0, 0);
+    const box = alphaBounds(canvas);
+    if (!box) return [];
+    if (spec.split) {
+        const { left, top, width, height } = box;
+        const sides = splitPair(ctx.getImageData(left, top, width, height));
+        if (sides) {
+            const area = { x: rect.x + left * rect.width / image.width, y: rect.y + top * rect.height / image.height,
+                width: width * rect.width / image.width, height: height * rect.height / image.height };
+            const part = surface(width, height);
+            return sides.map((data, i) => {
+                part.getContext("2d").putImageData(new ImageData(data, width, height), 0, 0);
+                const name = (i ? "Right " : "Left ") + spec.split;
+                return cropLayer(part, alphaBounds(part), { ...spec, name }, area);
+            });
+        }
+    }
+    return [cropLayer(canvas, box, spec, rect)];
 }
 
 export function assemble(body, head, children, size) {

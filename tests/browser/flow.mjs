@@ -98,7 +98,9 @@ await page.route("**/*",async route=>{
     if(path==="/view") return route.fulfill({body:png,contentType:"image/png"});
     let json=responses[key]||{};
     const input=req.headers()["content-type"]?.includes("application/json")?req.postDataJSON():{};
-    if(key==="unicanvas_state_upload"){
+    if(key==="unicanvas/decompose/assets" && params.has("tachie")){
+        json={assets:{...json.assets,model:[{variant:params.get("tachie"),installed:true}]}};
+    }else if(key==="unicanvas_state_upload"){
         snapshots.set(input.state_id,input.state);
         json={state_id:input.state_id,status:"ok"};
     }else if(key.startsWith("unicanvas_state/"))json={state:snapshots.get(key.split("/")[1])};
@@ -244,13 +246,19 @@ try{
     assert.deepEqual(draws.slice(2).map(d=>[d.settings.generation_mode,!!d.pose_edit]),[["qwen_image21",true],["qwen_image21",true]]);
     for(const draw of draws.slice(2))assert.equal(draw.settings.positive,await page.evaluate(()=>studio.media.frames[0].positive));
     await click("Head layers");
+    await idle();
+    assert.equal(analyzed.length,0);
+    await click("Analyze");
     await page.locator(".analysis-group.active").waitFor();
     await headStarted.promise;
     await click("Stop");
     pendingHead.resolve();
     await idle();
-    await click("Retry analysis");
     for(const [index,label] of ["Body layers","Detail layers","View result"].entries()){
+        await idle();
+        await page.locator(".ming-models .is-picker-head").waitFor();
+        assert.equal(analyzed.length,[1,2,3][index]);
+        await click("Analyze");
         if(index===2){
             await page.locator(".analysis-group.active").getByText("Fins",{exact:true}).waitFor();
             assert.match(await page.locator(".analysis-group").first().textContent(),/Fabric/);
@@ -270,6 +278,20 @@ try{
         if(index===0){
             assert.match(await page.locator(".info").innerText(),/Skipped empty layers · Mouth/);
             assert.deepEqual(await page.evaluate(()=>studio.media.head.map(layer=>layer.name)),["Portrait"]);
+        }
+        if(index===1){
+            await click("Review prompts");
+            const picker=page.locator(".ming-models");
+            await picker.locator(".is-picker-head").click();
+            await picker.locator(".vnccs-creator-model-picker-menu").getByText(/Clean V2/).click();
+            await idle();
+            assert.match(await picker.locator(".is-picker-head").innerText(),/Clean V2/i);
+            assert.equal(analyzed.length,3);
+            await page.getByRole("button",{name:"Analyze",exact:true}).waitFor();
+            await picker.locator(".is-picker-head").click();
+            await picker.locator(".vnccs-creator-model-picker-menu").getByText(/Standard/).click();
+            assert.equal(await page.locator(".prompt textarea").first().inputValue(),"Edited alignment head");
+            await click("Back");
         }
         if(index===2)await capture("after");
         await click(label);

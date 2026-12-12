@@ -1,6 +1,29 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { assemble } from "../web/flow/layers.mjs";
+import { assemble, splitPair } from "../web/flow/layers.mjs";
+
+function pixels(rows) {
+    const width = rows[0].length, height = rows.length;
+    const data = new Uint8ClampedArray(width * height * 4);
+    for (const [i, mark] of [...rows.join("")].entries()) {
+        if (mark !== ".") data.set([31, 98, 174, mark === "+" ? 6 : 255], i * 4);
+    }
+    return { data, width, height };
+}
+
+test("split grouped eye pixels by position, keeping detached marks and soft edges", () => {
+    const source = pixels(["..#...#.........", "................", ".##+..####......", ".##....##......."]);
+    const [left, right] = splitPair(source);
+    assert.equal(left[2 * 4 + 3], 255);
+    assert.equal(right[6 * 4 + 3], 255);
+    assert.equal(right[(2 * source.width + 6) * 4 + 3], 255);
+    for (let i = 0; i < source.data.length; i++) assert.equal(left[i] + right[i], source.data[i]);
+});
+
+test("keep empty, connected, stacked or ambiguous marks together", () => {
+    for (const rows of [["...."], ["###...", "...###"], ["...###", "......", "...###"],
+        ["#######...#", "#######...."]]) assert.equal(splitPair(pixels(rows)), null);
+});
 
 test("Flow replaces the guide with a registered high-resolution portrait, retaining separate body layers", () => {
     const part = (name, x, y, width, height) => ({ name, rect: { x, y, width, height } });

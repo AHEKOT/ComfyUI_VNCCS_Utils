@@ -3,8 +3,8 @@ import { UniCanvasWidget } from "../vnccs_unicanvas.js";
 import { UniCanvasPoseEditor } from "../unicanvas/pose.mjs?v=1796980200000";
 import { decompositionAssets, decompositionRequest, missingDecompositionAssets,
     resolveDecompositionSelection } from "../unicanvas/decompose.mjs";
-import { cropLayer, fitImage, surface } from "./layers.mjs";
-import { poseInput } from "./pose.mjs";
+import { extractParts, fitImage, surface } from "./layers.mjs?v=20261212-tachie";
+import { poseInput } from "./pose.mjs?v=20261212-tachie";
 
 export const uc = UniCanvasWidget.prototype;
 export const modes = { qi2: "Qwen Image 2.1", illustrious: "Illustrious", anima: "Anima" };
@@ -198,43 +198,71 @@ export async function draw(catalog, mode, profile, prompt, job, capture, referen
     return { width, height, image: fitImage(image, width, height).toDataURL() };
 }
 
-export async function ming(job) {
-    let assets = await decompositionAssets(job.signal);
-    if (assets.missing_nodes?.length) throw new Error("Update ComfyUI to use Ming Image decomposition.");
+export async function ming(job, tachie = "", { install = true, onStatus } = {}) {
+    const catalog = () => tachie
+        ? decompositionRequest("/assets?tachie=" + encodeURIComponent(tachie), undefined, job.signal)
+        : decompositionAssets(job.signal);
+    let assets = await catalog();
+    if (install && assets.missing_nodes?.length) throw new Error("Update ComfyUI to use Ming Image decomposition.");
     const { selection } = resolveDecompositionSelection(assets);
-    if (missingDecompositionAssets(assets, selection).length) {
-        job.report("Installing Ming Image");
-        await decompositionRequest("/install", selection, job.signal);
-        while (true) {
-            await pause();
-            assets = await decompositionAssets(job.signal);
-            const missing = missingDecompositionAssets(assets, selection);
-            if (!missing.length) break;
-            const failed = missing.find(a => a.status === "error");
-            if (failed) throw new Error(failed.message || "Ming download failed.");
-            job.report("Downloading Ming Image", (missing[0].progress || 0) / 100);
-        }
+    if (tachie) {
+        if (selection.model !== tachie) throw new Error("Restart ComfyUI to load Tachie Turbo support.");
+        selection.tachie = tachie;
     }
-    return selection;
+    let requested = false;
+    while (true) {
+        job.signal.throwIfAborted();
+        const missing = missingDecompositionAssets(assets, selection);
+        const active = missing.find(a => uc.presetAssetStatus(a).progress);
+        const failed = missing.find(a => a.status === "error");
+        const model = assets.assets.model.find(a => a.variant === selection.model);
+        onStatus?.({ model, missing, active, failed });
+        if (!missing.length || (!install && !active)) return selection;
+        if (install && !requested) {
+            if (missing.some(a => !uc.presetAssetStatus(a).progress)) {
+                job.report?.(tachie ? "Installing Tachie Turbo" : "Installing Ming Image");
+                await decompositionRequest("/install", selection, job.signal);
+            }
+            requested = true;
+        } else if (failed) throw new Error(failed.message || "Ming download failed.");
+        if (active) job.report?.("Downloading " + (active.relative_name || "Ming Image"), (active.progress || 0) / 100);
+        await pause();
+        assets = await catalog();
+    }
 }
 
-export async function separate(job, selection, input, layers, label) {
+export async function separate(job, selection, input, layers, label, stage) {
     const result = await job.run(label, debug_id => decompositionRequest("", {
-        ...selection, debug_id, image: input.image, layer_count: layers.length, layers,
+        ...selection, debug_id, stage, image: input.image, layer_count: layers.length, layers,
     }, job.signal));
     if (result.cancelled) throw new DOMException("Stopped", "AbortError");
     if (result.layers?.length !== layers.length) throw new Error("Ming returned incomplete layers.");
     const parts = [], skipped = [];
     const rect = input.rect || { x: 0, y: 0, width: input.width, height: input.height };
+    // Tachie separates the head across several slots. Composite them at full resolution
+    // before cropping so the portrait still replaces one guide with the original bounds.
+    const guides = layers.filter(spec => spec.role === "head");
+    let guide, guideIndex;
     for (const [i, spec] of layers.entries()) {
         if (spec.role === "discard" || spec.role === "background") continue;
         const image = await uc.loadImage(result.layers[i].image);
         job.signal.throwIfAborted();
-        const part = cropLayer(image, spec, rect);
-        if (part) parts.push(part);
-        else if (spec.role === "head") throw new Error("Empty alignment head. Review its prompt before assembling the portrait.");
-        else skipped.push(spec.name);
+        if (spec.role === "head" && guides.length > 1) {
+            if (!guide) {
+                guideIndex = parts.length;
+                guide = surface(image.width, image.height).getContext("2d");
+                guide.globalCompositeOperation = "destination-over";
+            }
+            guide.drawImage(image, 0, 0);
+            continue;
+        }
+        const extracted = extractParts(image, spec, rect);
+        if (extracted.length) parts.push(...extracted);
+        else if (spec.role !== "head") skipped.push(spec.name);
     }
+    if (guide) parts.splice(guideIndex, 0, ...extractParts(guide.canvas, { name: "Head", role: "head" }, rect));
+    if (guides.length && !parts.some(part => part.role === "head"))
+        throw new Error("Empty alignment head. Review its prompt before assembling the portrait.");
     // If a detail pass produced nothing, keep the already separated parent intact.
     if (!parts.length && input.rect) parts.push(input);
     if (!parts.some(part => part.role === "part")) throw new Error("No visible Ming layers for " + input.name + ". Review the prompts.");

@@ -91,3 +91,21 @@ def test_install_only_enqueues_selected_missing_variants(monkeypatch):
     assert decompose.model_action(selection)["queued"] == queued == ["decompose:model:bf16", "decompose:vae:bf16"]
     with pytest.raises(ValueError, match="Unknown Ming Image encoder"):
         decompose.model_action({**selection, "encoder": "unregistered"})
+
+
+@pytest.mark.parametrize("profile", ["turbo", "turbo_v2"])
+def test_tachie_install_reuses_existing_assets(monkeypatch, profile):
+    queued = []
+    monkeypatch.setattr(decompose, "_unicanvas_enrich_asset", lambda entry, key: {
+        **entry, "download_key": key, "installed": key.startswith(("decompose:encoder:", "decompose:vae:")) or key in queued,
+    })
+    monkeypatch.setattr(decompose, "_enqueue_preset_download", lambda key, asset: queued.append(key))
+    selection = {"action": "install_decompose", "tachie": profile}
+    assert [a["local_path"].split("/")[1] for a in decompose._selected(selection) if not a["installed"]] == ["diffusion_models"]
+    assert decompose.model_action(selection)["queued"] == queued
+    assert len(queued) == 1
+    assert decompose.model_action(selection)["queued"] == []
+    with pytest.raises(ValueError, match="Incompatible"):
+        decompose.model_action({**selection, "model": "int8_convrot"})
+    with pytest.raises(ValueError, match="Unknown Tachie"):
+        decompose.model_action({**selection, "tachie": "unknown"})

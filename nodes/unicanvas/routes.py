@@ -255,8 +255,13 @@ def register_unicanvas_routes() -> None:
             return web.json_response({"error": str(exc)}, status=400 if isinstance(exc, ValueError) else 500)
 
     @PromptServer.instance.routes.get("/vnccs/unicanvas/decompose/assets")
-    async def vnccs_unicanvas_decompose_assets(_request):
-        return web.json_response(decompose_model_action({"action": "decompose_assets"}))
+    async def vnccs_unicanvas_decompose_assets(request):
+        try:
+            return web.json_response(decompose_model_action({
+                "action": "decompose_assets", "tachie": request.query.get("tachie", ""),
+            }))
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
 
     @PromptServer.instance.routes.post("/vnccs/unicanvas/decompose/install")
     async def vnccs_unicanvas_decompose_install(request):

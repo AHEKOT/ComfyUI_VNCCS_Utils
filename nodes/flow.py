@@ -117,43 +117,49 @@ Use short unique English names with spaces. Identify each part by its actual col
 and location in this image. Describe the visible design, not the definition of the part.
 Cover the visible character exactly once. No hidden or invented parts. No Markdown.
 Use the smallest set that supports Live2D movement. Leave unused capacity empty.
-15 non-background layers is a hard ceiling after pair expansion, never a target.
-The application adds the background. Keep outlines, shading, prints and fixed decorations
-with the part they move with. Only add a nonstandard layer if that feature is clearly visible
-on this character and needs independent motion or separate overlap.
-Left and right mean the viewer's sides. Use paired:true only for ONE shared, side-neutral
-entry describing two visible matching parts that need separate layers. It costs two slots.
-For a single side or asymmetric parts use paired:false and name each visible side once.
-Never list a pair alongside its individual sides or a whole part alongside its components."""
+Use at most 15 foreground entries. The application supplies Background last.
+Layer 1 is closest to the viewer. Follow actual overlaps, with covering parts before
+covered parts. Assign fixed decorations and shading to their moving part.
+For two separate matching parts use ONE plural entry with paired:true. Start its
+description with "Both" or "A pair of". Include any differences on the viewer's left and right.
+The application splits disjoint sides after generation. Never request duplicate sides.
+Use paired:false for one visible side. If two parts overlap, use separate Near and Far
+layers in actual depth order. Never list a whole part alongside its components."""
 _STAGES = {
-    "head": """Use role "part" for individual portrait layers. Never list the whole head.
-Face Base is only the visible skin and facial features not assigned to other layers.
-Keep hair and headwear out of the face base. Prioritize a face base, eyebrows, blinking,
-gaze, mouth and hair movement. For each visible eye prefer lashes, iris with pupil, and
-eye white when distinguishable. Use one whole eye per side if too simple to subdivide.
-Always separate the two visible sides for eye parts, eyebrows and eyelashes. Prefer explicit
-entries "Left eye" and "Right eye" with paired:false and describe just that side in each.
-If only one side is visible, list only that side. Keep different colors or shapes side-specific.
-When space is tight combine components within each eye, never across the two eyes.
-Keep a closed mouth line together. Separate upper lip, lower lip and mouth interior only
-where distinctly drawn. Prefer bangs, side hair and back hair over individual strands.
-Keep small ears and nose with the face unless clearly distinct and useful to animate.
-If space is tight, group static details before sacrificing facial movement.
-Use one "discard" group for visible neck, shoulders and clothing outside the head.""",
+    "head": """Plan this portrait in front-to-back order. Use role "part" for head layers.
+Use these names only for visible elements. A raised hood, hat or other distinct covering
+is Headwear. Describe its fabric and rim separately from hair and shoulder clothing.
+Use Front Hair for bangs and locks crossing the face. Back Hair is behind the face.
+Keep visible eyewear above the eyes. Use Eyes for both complete eyes together, including
+pupils, highlights and lashes.
+Use Eyebrows for both brows. Mark these bilateral layers paired:true.
+Give a drawn nose line or shape its own Nose layer. Do not infer one from faint shading.
+Give a visible mouth its own Mouth layer, even a small closed line.
+Place all facial features BEFORE Head (Source Base). This base contains only the face
+skin, contour, shading and attached ears. Never include extracted features, hair, hood
+or the composite head. Place Back Hair after the base. Use role "discard" and the
+descriptive name Neck and Clothing for visible shoulders, neck and clothing below the head.
+Use the real name of each part even when it is excluded from export.""",
     "body": """Use role "head" exactly once for the entire head including upper hair and
 head ornaments, excluding neck. Use role "part" for the remaining visible Live2D groups.
-Prefer neck, clothed torso, arms and legs. Keep pairs together with paired:false in this
-pass for later subdivision. Separate a moving skirt if visible. For long hair continuing
-below the portrait, isolate only the lengths below the shoulders.""",
+For a standing character use Head, Topwear, Arms Sleeves and Hands, Bottomwear,
+Legs and Footwear in this order where visible. Give arms their own group immediately
+after Topwear. Include both complete arms from shoulder to fingertips, sleeves and
+cuffs here only. Topwear contains the central garment and neck. Keep both legs
+with their socks and shoes in one group below Bottomwear. If no arms are visible,
+set "arms_visible":false on Head. Keep a one-piece garment together.
+Only separate overlapping limbs as Near and Far. For long hair continuing below the
+portrait, isolate the lengths below the shoulders at their actual depth.""",
     "detail": """Use role "part". Split only this isolated group at visible joints or
-independent motion boundaries. Prefer upper arm, forearm and hand for arms, keeping fitted
-sleeves with the corresponding segments. Separate legs by side. Keep attached clothing
-together unless it moves separately. Return one item for an indivisible part.""",
+independent motion boundaries. Prefer Upper Arms, Forearms and Hands for arms, keeping
+fitted sleeves with the corresponding segments. Each non-overlapping pair of segments,
+limbs or accessories belongs to one paired:true layer. Keep attached clothing together
+unless it moves separately. Return one item for an indivisible part.""",
 }
 
 _DESCRIBE = """Inspect the image again to caption a fixed set of layers for Ming Image.
 Return only a JSON object mapping each supplied number to one self-contained English
-sentence, e.g. {"1":"...","2":"..."}. Keep the numbered assignments exactly as given.
+visual sentence of about 8 to 25 words, e.g. {"1":"...","2":"..."}. Keep the numbered assignments exactly as given.
 Use the image as evidence. The draft identifies the region, not the wording to copy.
 Describe what makes these pixels recognizable: specific hues and tones, silhouette,
 size, position and overlaps, visible markings, shading or highlights. Include only
@@ -163,46 +169,233 @@ For brows and lashes describe thickness, color and curve. For the mouth describe
 line, expression and placement. For hair describe the cut, color and where locks fall.
 For clothing and accessories describe the cut, material, trim and motifs if visible.
 Describe only what belongs to that layer. Never include features assigned elsewhere.
-Left and right are the viewer's sides. Identify the side in each sided caption and
-inspect it independently. Describe the backdrop itself in the background caption."""
+Use positive descriptions. For a paired entry begin with Both, Two or A pair of. Use the
+viewer's sides when specifying differences. Describe the backdrop itself in the background caption."""
 
-
-_EYE_PARTS = {
-    "eyes": "eye", "eyebrows": "eyebrow", "brows": "brow", "lashes": "lashes",
-    "eyelashes": "eyelashes", "eyelids": "eyelid", "irises": "iris", "pupils": "pupil",
-    "eye whites": "eye white", "sclerae": "sclera",
+# LogicalKeizaiMan/Ming-Image-0.2-Tachie-Turbo, verified templates C (V1), A (V2)
+# and B (a real, independently moving rear accessory). Only full figures use all slots.
+_TACHIE_RULES = {
+    "turbo": {
+        "head": "Classic V1. Limit front hair to locks above the collar. Keep fabric and ornaments out of hair.",
+        "detail": "Classic V1. Define touching boundaries explicitly. Keep sleeves out of hair and shoes with legs.",
+    },
+    "turbo_v2": {
+        "head": "Clean V2. Follow front locks across the face and garment. Rear hair lies behind the shoulders.",
+        "detail": "Clean V2. Even wide, folded sleeves belong with arms. Follow continuous garment edges behind them.",
+    },
 }
-_EYE_WORDS = re.compile(r"\b(" + "|".join(_EYE_PARTS) + r")\b", re.IGNORECASE)
-_BOTH_SIDES = re.compile(r"\b(?:left\s*(?:and|&|/)\s*right|right\s*(?:and|&|/)\s*left)\b", re.I)
+
+_BODY_INVENTORY = """Inspect this full-body illustration for a fixed layer template.
+Return one JSON object. For each key supply a short English visual phrase describing
+actual colors, shapes, trim, marks and pose. Include every key. Use null for absent features. No Markdown.
+Each visual phrase must be a single string under 320 characters. Describe both sides
+in that same string. Do not use arrays or nested objects for left and right.
+accessories: headwear, glasses, hair decorations or facial effects.
+front_hair: bangs and side locks. brows: eyebrow shape and color. eyes: iris, lashes and highlights.
+mouth: position and expression. skin: face outline, skin tone and attached ears.
+arms: inspect BOTH sides from shoulders to fingers. Include all sleeves, cuffs, hands and gloves.
+Covered arms count as arms. Use null only if neither arms nor sleeves can be seen.
+torso: neck and central outfit including lower garments, excluding sleeves.
+legs: both legs through the feet including socks and footwear.
+back_hair: rear hair. background: actual empty backdrop.
+For one visible side of a pair start the phrase with "Single left" or "Single right".
+long_hair: boolean, true only for rear lengths extending below the shoulders.
+rear_name: short name of a distinct moving object BEHIND the figure, excluding hair
+and normal clothes. rear: its visual phrase. Use null for both if absent.
+rear_pair: boolean, true only for two matching rear objects. Use a plural rear_name in that case."""
 
 
-def _pair_spec(spec, stage, paired):
-    # Models sometimes mark each already isolated side as paired (left_eye, Eye.R, handLeft).
-    name = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", spec["name"])
-    if stage == "head":
-        name = _BOTH_SIDES.sub("", name.replace("_", " ")).strip()
-    if re.search(r"(?<![a-z0-9])(?:left|right|l|r)(?![a-z0-9])", name, re.IGNORECASE):
+def _inventory_phrase(value, limit=400):
+    """Accept visual descriptions grouped by side or garment as well as plain text."""
+    if isinstance(value, str):
+        text = " ".join(value.split()).rstrip(". ")
+    elif isinstance(value, (list, dict)):
+        items = value.items() if isinstance(value, dict) else (("", item) for item in value)
+        descriptions = []
+        for label, item in items:
+            # Leave space for the other side even when one description is very long.
+            budget = max(32, limit // len(value) - len(label) - 4)
+            caption = _inventory_phrase(item, budget)
+            if caption:
+                label = label.replace("_", " ").strip()
+                descriptions.append(f"{label}: {caption}" if label else caption)
+        text = ", ".join(descriptions)
+        if isinstance(value, dict) and len(descriptions) == 1 and re.match(r"^(left|right)\b", text, re.I):
+            text = "Single " + text
+    else:
+        return ""
+    if len(text) <= limit:
+        return text
+    return (text[:limit + 1].rpartition(" ")[0] or text[:limit]).rstrip("., ")
+
+
+def _tachie_body(answer, profile, transparent):
+    data = _plan_json(answer)
+    required = {"arms", "torso", "legs", "skin", "brows", "eyes", "mouth", "front_hair", "back_hair", "accessories"}
+    if not isinstance(data, dict) or not required <= data.keys():
+        raise ValueError("Supply all visual keys, including arms and legs. Use null for absent features.")
+    classic = profile == "turbo"
+    layers = []
+
+    def phrase(key):
+        return _inventory_phrase(data.get(key), 160 if key == "rear_name" else 400)
+
+    def subject(key, plural, singular):
+        return singular if re.search(r"\b(single|only one|only the (left|right))\b", phrase(key), re.I) else plural
+
+    def slot(name, instruction, *keys, role="head"):
+        details = [phrase(key) for key in keys]
+        if keys and not any(details) and not any(data.get(key) is True for key in keys):
+            instruction = f"{name} absent, leave this layer transparent"
+            role = "discard"
+        description = ". ".join([instruction, *filter(None, details)]) + "."
+        layers.append({"name": name, "description": description, "role": role})
+
+    slot("Accessories", "Foreground head ornaments and facial accessories only, excluding hair" if classic else
+         "Visible headwear, hair accessories, glasses and cheek effects", "accessories")
+    slot("Front Hair", "Front hair and side locks above the collar, excluding fabric and collar" if classic else
+         "Front and side locks crossing the face, shoulders, outfit or arms", "front_hair")
+    slot("Eyebrows", subject("brows", "Both eyebrows", "Visible eyebrow") + " above the eyes", "brows")
+    slot("Eyes", subject("eyes", "Both eyes", "Visible eye") +
+         " with iris detail, pupils, whites, reflections and lashes", "eyes")
+    slot("Mouth", "Mouth and expression", "mouth")
+    slot(_BASE, "Head (Source Base): solid continuous skin and facial outline, filled behind the eyes, brows "
+         "and mouth, excluding those features and leaving no cutouts", "skin")
+    slot("Arms, Sleeves and Hands", subject("arms", "Both arms", "Visible arm") +
+         " with sleeves and hands, reconstructed under overlapping strands with no attached hair", "arms", role="part")
+    clothing = "Main torso clothing, topwear and lower garments" if classic else "Main torso, clothing and lower body without arms"
+    if phrase("legs"):
+        clothing += " including " + subject("legs", "both complete legs", "the visible leg")
+        clothing += " with visible socks and footwear" if classic else " through the feet"
+    slot("Torso, Clothing and Lower Body", clothing + ", complete behind foreground hair and arms",
+         "torso", "legs", role="part")
+    long_hair = data.get("long_hair") is True and phrase("back_hair")
+    hair = ("Back hair behind the figure, excluding sleeves and legs" if classic else
+            "Rear locks or tied hair behind the head, torso and shoulders")
+    slot("Back Hair", hair + (", lengths below the shoulders only" if long_hair else ""),
+         "back_hair", role="part" if long_hair else "head")
+    if phrase("rear_name") and phrase("rear"):
+        name = phrase("rear_name")
+        slot(name, ("Both " if data.get("rear_pair") is True else "") + name +
+             " behind the torso, arms and rear hair", "rear", role="part")
+    background = "transparent canvas" if transparent else phrase("background") or "empty backdrop"
+    slot("Background", "Remaining background, " + background, role="background")
+    return layers
+
+
+_PAIRS = {
+    "eyes": "Eye", "eyebrows": "Eyebrow", "brows": "Eyebrow", "lashes": "Eyelashes",
+    "eyelashes": "Eyelashes", "eyelids": "Eyelid", "irises": "Iris", "irides": "Iris",
+    "pupils": "Pupil", "eye whites": "Eye White", "sclerae": "Eye White",
+    "arms": "Arm", "forearms": "Forearm", "legs": "Leg", "hands": "Hand",
+    "feet": "Foot", "wings": "Wing", "sleeves": "Sleeve", "ears": "Ear",
+}
+_SIDE = re.compile(r"\b(left|right|l|r)\b")
+_BASE = "Head (Source Base)"
+_PORTRAIT_NAMES = {
+    "face": _BASE, "head": _BASE, "face base": _BASE, "head base": _BASE,
+    "head source base": _BASE, "face source base": _BASE, "face skin": _BASE,
+    "hood": "Headwear", "headwear": "Headwear", "hair": "Front Hair", "bangs": "Front Hair",
+    "back hair": "Back Hair", "front hair": "Front Hair", "mouth": "Mouth", "nose": "Nose",
+    "rear hair": "Back Hair", "discard": "Neck and Clothing",
+}
+
+
+def _portrait_depth(layer):
+    # Stable within each depth so the model can order accessories by actual overlap.
+    if layer["role"] == "discard":
+        return 9
+    name = layer["name"].lower()
+    if name == _BASE.lower():
+        return 7
+    if re.search(r"\b(back|rear)\b.*hair|hair.*\b(back|rear)\b", name):
+        return 8
+    if re.search(r"\b(headwear|hood|hat|cap)\b", name):
+        return 0
+    if re.search(r"\b(hair|bangs|fringe|glasses|eyewear)\b", name):
+        return 1
+    if re.search(r"lash|eyelid", name):
+        return 2
+    if re.search(r"sclera|eye[ _-]*white", name):
+        return 4
+    if re.search(r"mouth|lip", name):
+        return 6
+    if "nose" in name:
+        return 5
+    return 3
+
+
+def _pair_key(key, description, paired):
+    if re.search(r"\b(near|far)\b", key):
         return None
-    description = spec["description"]
-    sides = set(re.findall(r"\b(?:left|right)\b", description.lower()))
-    if len(sides) == 1:
+    sides = {word[0] for word in _SIDE.findall(key)}
+    key = " ".join(re.sub(r"\b(both|pair of)\b", "", _SIDE.sub("", key)).split())
+    key = key.removeprefix("and ").removesuffix(" and")
+    if not key:
         return None
+    prefix, _, part = key.rpartition(" ")
+    if key in _PAIRS:
+        prefix, part = "", key
+    if not sides:
+        if re.search(r"\b(?:only one|one visible|single)\b", description):
+            return None
+        sides = set(re.findall(r"\b(left|right)\b", description))
+        eye = key in ("iris", "eye", "eyebrow", "eye white", "pupil", "eyelash")
+        eye_pair = eye and (sides or re.search(r"\b(both|two|pair of)\b", description))
+        if not paired and part not in _PAIRS and not eye_pair:
+            return None
+    singular = _PAIRS.get(part)
+    if not singular:
+        singular = (part if part.endswith(("is", "ss")) else part.removesuffix("s")).title()
+    label = (prefix.title() + " " + singular).strip()
+    return label, len(sides) == 1
+
+
+def _group_parts(layers, stage):
+    # Merge explicit L/R entries too. A lone side stays exactly as drawn.
+    groups = {}
+    result = []
+    for layer in layers:
+        name = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", layer["name"])
+        key = " ".join(re.findall(r"[a-z0-9]+", name.lower()))
+        if stage == "head":
+            layer["name"] = _PORTRAIT_NAMES.get(key, layer["name"])
+            if key in ("discard", "neck and clothing", "neck and shoulders", "shoulders", "neck"):
+                layer["role"] = "discard"
+        paired = layer.pop("paired")
+        pair = _pair_key(key, layer["description"].lower(), paired) if layer["role"] == "part" else None
+        if not pair:
+            result.append(layer)
+            continue
+        label, single = pair
+        if label not in groups:
+            groups[label] = []
+            result.append(layer)
+        groups[label].append((layer, single))
+
+    for label, members in groups.items():
+        first, single = members[0]
+        if len(members) == 1 and single:
+            continue
+        first["paired"] = True
+        if len(members) > 1:
+            first["description"] = " ".join(dict.fromkeys(p["description"] for p, _ in members))
+        if label.endswith("Eyelashes"):
+            first["name"] = label
+        elif len(members) > 1 or label in _PAIRS.values():
+            first["name"] = {"Iris": "Irises", "Foot": "Feet"}.get(label, label + "s")
+        # Body pairs stay together until their detail pass.
+        if stage != "body":
+            first["split"] = label
     if stage == "head":
-        # A plural eye group is often returned with paired:false or no flag at all.
-        key = re.sub(r"^(?:both |pair of )", "", name.lower())
-        prefix, part = (key.split(" ", 1) if key.startswith(("upper ", "lower ")) else ("", key))
-        if part in _EYE_PARTS or part in _EYE_PARTS.values():
-            if re.search(r"\b(?:only one|one visible|(?:one|single) (?:eye|eyebrow|iris|pupil)\b)", description, re.I):
-                return None
-            if paired or part in _EYE_PARTS or re.search(r"\b(?:both|two|pair of)\b", description, re.I):
-                description = _BOTH_SIDES.sub("", description)
-                if re.search(r"\b(?:left|right)\b", description, re.I):
-                    raise ValueError("Describe asymmetric parts in separate left and right entries.")
-                description = re.sub(r"\b(?:both|two|(?:a )?pair of)\s+", "", description, flags=re.I)
-                description = _EYE_WORDS.sub(lambda m: _EYE_PARTS[m.group().lower()], description)
-                singular = (prefix + " " + _EYE_PARTS[part]).strip() if part in _EYE_PARTS else name
-                return singular, description.strip()
-    return (spec["name"], description) if paired else None
+        names = [p["name"].lower() for p in result]
+        if names.count(_BASE.lower()) > 1:
+            raise ValueError("Use only one Head (Source Base) for the underlying skin.")
+        if any(re.search(r"\b(hair (and|&) (hood|headwear|hat)|(hood|headwear|hat) (and|&) hair)\b", name)
+               for name in names):
+            raise ValueError("Give headwear its own layer above the hair.")
+        result.sort(key=_portrait_depth)
+    return result
 
 
 def _plan_json(answer):
@@ -214,7 +407,7 @@ def _plan_json(answer):
         raise ValueError("Invalid layer plan. Analyze the image again.") from exc
 
 
-def parse_plan(answer, stage):
+def parse_plan(answer, stage, *, check_arms=False):
     from .unicanvas.decompose import _layer_spec, validate_count
 
     raw = _plan_json(answer)
@@ -228,18 +421,20 @@ def parse_plan(answer, stage):
             continue
         if not isinstance(role, str) or role not in ("part", {"body": "head", "head": "discard"}.get(stage)):
             raise ValueError("Unexpected layer role. Analyze the image again.")
-        pair = _pair_spec(spec, stage, item.get("paired") is True) if stage != "body" and role == "part" else None
-        if pair:
-            name, description = pair
-            for side in ("Left", "Right"):
-                plan.append({"role": role, "name": f"{side} {name}",
-                             "description": f"Only the viewer's {side.lower()} side. {description}"})
-        else:
-            plan.append({**spec, "role": role})
+        plan.append({**spec, "role": role, "paired": item.get("paired") is True})
+    plan = _group_parts(plan, stage)
     if not any(p["role"] == "part" for p in plan):
         raise ValueError("No usable foreground parts. Analyze the image again.")
     if stage == "body" and sum(p["role"] == "head" for p in plan) != 1:
         raise ValueError("One alignment head is required. Analyze the full body again.")
+    if stage == "body" and check_arms:
+        arms = [p for p in plan if p["role"] == "part" and re.search(r"\barms?\b", p["name"], re.I)]
+        if not arms and not any(p.get("role") == "head" and p.get("arms_visible") is False for p in raw):
+            raise ValueError("Missing Arms, Sleeves and Hands. Place them immediately after Topwear.")
+        top = next((p for p in plan if re.search(r"\b(topwear|shirt|blouse|jacket)\b", p["name"], re.I)), None)
+        if len(arms) == 1 and top and top is not arms[0] and not re.search(r"\b(near|far)\b", arms[0]["name"], re.I):
+            plan.remove(arms[0])
+            plan.insert(plan.index(top) + 1, arms[0])
     plan.append({"role": "background", "name": "Background",
                  "description": "Only the empty background, excluding all character parts."})
     validate_count(len(plan))
@@ -247,25 +442,26 @@ def parse_plan(answer, stage):
     return plan
 
 
-def _describe_layers(clip, matte, plan, stage, transparent):
+def _describe_layers(clip, rgb, plan, stage, transparent, rules=""):
     from .unicanvas.decompose import _text
     from .unicanvas.prompt_enhance import generate_text
 
-    # Caption the final slots together, after pair expansion. Only text may change.
-    slots = {str(i): layer for i, layer in enumerate(plan, 1)}
-    system = _DESCRIBE
+    # Caption the final slots together, after grouping and depth ordering. Only text may change.
+    slots = {str(i): {"name": layer["name"], "description": layer["description"], "paired": layer.get("paired", False)}
+             for i, layer in enumerate(plan, 1)}
+    system = _DESCRIBE + "\n" + rules
     if stage == "head":
-        system += "\nThe portrait face base is skin, not the entire head with hair or headwear."
+        system += "\nDescribe the base by skin tone and contour only. Distinguish headwear fabric from hair strands."
     if transparent:
-        system += "\nThe neutral gray matte represents transparency. Do not describe it as painted gray."
-    answer = generate_text(clip, json.dumps(slots, ensure_ascii=False), system, [matte])
+        system += "\nThe area outside this RGBA cutout is transparent. Describe the background as transparent."
+    answer = generate_text(clip, json.dumps(slots, ensure_ascii=False), system, [rgb])
     try:
         captions = _plan_json(answer)
     except ValueError:
         return
     if not isinstance(captions, dict) or captions.keys() != slots.keys():
         return
-    for key, layer in slots.items():
+    for key, layer in zip(slots, plan):
         try:
             caption = _text(captions[key], "layer description", 1024)
         except ValueError:
@@ -274,9 +470,25 @@ def _describe_layers(clip, matte, plan, stage, transparent):
             layer["description"] = caption
 
 
+def _ensure_pairs(plan):
+    for layer in plan:
+        if not layer.get("paired"):
+            continue
+        caption = layer["description"]
+        if not (re.search(r"\b(both|two|pair of)\b", caption, re.I) or
+                {"left", "right"} <= set(_SIDE.findall(caption.lower()))):
+            prefix = f"Both {layer['name'].lower()}. "
+            layer["description"] = prefix + caption[:1024 - len(prefix)]
+
+
+def _flow_plan(answer, stage, profile, transparent):
+    if profile and stage == "body":
+        return _tachie_body(answer, profile, transparent)
+    return parse_plan(answer, stage, check_arms=True)
+
+
 def plan_layers(payload):
     import torch
-    from PIL import Image
     from .unicanvas.decompose import _text
     from .unicanvas.draw import draw_model_operation
     from .unicanvas.imaging import _decode_data_url
@@ -285,22 +497,39 @@ def plan_layers(payload):
     stage = payload.get("stage")
     if not isinstance(stage, str) or stage not in _STAGES:
         raise ValueError("Unknown Flow stage.")
+    profile = payload.get("tachie", "")
+    if profile != "" and (not isinstance(profile, str) or profile not in _TACHIE_RULES):
+        raise ValueError("Unknown Tachie profile.")
     job = _text(payload.get("debug_id"), "job ID", 256)
     parent = _text(payload.get("parent", ""), "parent name", 160, optional=True)
     image = _decode_data_url(payload.get("image"), "RGBA")
-    matte = Image.new("RGB", image.size, "#888888")
-    alpha = image.getchannel("A")
-    matte.paste(image, mask=alpha)
+    # Match Ming fetch_image and ComfyUI’s RGB encoder. Keep the original RGBA for the VAE.
+    rgb = image.convert("RGB")
+    transparent = image.getchannel("A").getextrema()[0] == 0
     with draw_model_operation(job), torch.inference_mode():
         clip = load_enhance_clip(resolve_enhance_clip_name())
         prompt = f"Plan this {stage} image. Parent: {parent}"
-        system = _COMMON + "\n" + _STAGES[stage]
-        answer = generate_text(clip, prompt, system, [matte])
+        rules = _TACHIE_RULES.get(profile, {}).get(stage, "")
+        if profile and stage == "body":
+            system = "\n".join([_BODY_INVENTORY, *_TACHIE_RULES[profile].values()])
+            prompt = "Return the visual inventory of this standing character as one JSON object."
+        else:
+            if profile and stage == "head":
+                rules += "\nUse one Eyebrows group followed by one complete Eyes group including lashes. Keep face skin solid."
+            elif stage == "head":
+                rules = ("Only when clearly separable in a detailed portrait, replace Eyes with Eyelashes, "
+                         "Irises and Eye Whites in that order, each covering both sides.")
+            elif stage == "detail" and parent == "Torso, Clothing and Lower Body":
+                rules += ("\nThis crop excludes arms and sleeves. Isolate Topwear, Bottomwear and both Legs "
+                          "with Footwear where visible. Keep a one-piece garment together.")
+            system = "\n".join((_COMMON, _STAGES[stage], rules))
+        answer = generate_text(clip, prompt, system, [rgb])
         try:
-            plan = parse_plan(answer, stage)
+            plan = _flow_plan(answer, stage, profile, transparent)
         except ValueError as error:
-            # A long paired list can exceed Ming's limit even when the raw list fits.
-            retry = f"{prompt}\nCorrect the plan. {error} Keep only the necessary visible groups. Each paired:true item counts twice."
-            plan = parse_plan(generate_text(clip, retry, system, [matte]), stage)
-        _describe_layers(clip, matte, plan, stage, alpha.getextrema()[0] == 0)
+            retry = f"{prompt}\nCorrect the plan. {error}"
+            plan = _flow_plan(generate_text(clip, retry, system, [rgb]), stage, profile, transparent)
+        if not (profile and stage == "body"):
+            _describe_layers(clip, rgb, plan, stage, transparent, rules)
+            _ensure_pairs(plan)
         return {"layers": plan}
