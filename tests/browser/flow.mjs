@@ -66,7 +66,7 @@ const responses = {
     "sam3d/render_mesh_overlay":{mesh:{}},
     "unicanvas/decompose/assets":{assets:{model:[{variant:"int8_convrot",installed:true}],encoder:[{variant:"w4a8",installed:true}],vae:[{installed:true}]}},
 };
-let png, data, holdSplit;
+let png, data, holdSplit, holdAnalysis, holdGeneration;
 const analyzed=[], headStarted=Promise.withResolvers(), pendingHead=Promise.withResolvers(), pendingFins=Promise.withResolvers();
 await page.route("**/*",async route=>{
     const req=route.request(), path=new URL(req.url()).pathname, key=path.slice("/vnccs/".length);
@@ -117,6 +117,7 @@ await page.route("**/*",async route=>{
     }
     else if(key==="unicanvas/draw"){draws.push(input);json={image:{filename:"sample.png",type:"temp"}}}
     else if(key==="flow/plan"){
+        if(holdAnalysis) await holdAnalysis.promise;
         analyzed.push(input.parent);
         if(analyzed.length===1){
             headStarted.resolve();
@@ -130,6 +131,7 @@ await page.route("**/*",async route=>{
             {name:"Background",description:"Empty backdrop",role:"background"}]};
     }else if(key==="unicanvas/decompose"){
         splits.push(input);
+        if(holdGeneration) await holdGeneration.promise;
         if (holdSplit && input.layers[0].name==="Left fin") {await holdSplit;return route.abort()}
         json={layers:input.layers.map(spec=>({...spec,image:data[spec.name]||input.image}))};
     }
@@ -156,6 +158,11 @@ async function capture(name,width=1440,height=960,scale=1){
     return (await page.locator("nav button").first().boundingBox()).height;
 }
 try{
+    let socket, reply;
+    await page.routeWebSocket("ws://localhost/vnccs/mcp/editor", connection => {
+        socket = connection;
+        socket.onMessage(message => reply(JSON.parse(message)));
+    });
     await page.goto("http://localhost/");
     await idle();
     data=await page.evaluate(()=>Object.fromEntries(["","Head","Jacket","Fins","Portrait","Fabric","Left fin","Right fin","Mouth"].map(n=>[n,sample(n==="Portrait"?"Head":n)])));
@@ -368,10 +375,181 @@ try{
     const recut=await flow({action:"inspect"});
     assert.notEqual(recut.refs.head,updated.refs.head);
     for(const key of ["portrait","body","detail_1","detail_2"])assert.equal(recut.refs[key],updated.refs[key]);
+    // Exercise the registered sidebar independently of the graph through the MCP transport.
+    await page.route("**/vnccs/mcp/enabled", route => route.fulfill({json:{enabled:true}}));
+    const recutState = await page.evaluate(()=>node.widgets[0].value);
+    const openSidebar = () => page.evaluate(() => {
+        railButton.classList.add("side-bar-button-selected");
+        tab.render(sideMount);
+    });
+    await page.evaluate(async () => {
+        const {app} = await import("/scripts/app.js");
+        const ext = app.extensions.find(e => e.name === "VNCCS.Flow");
+        app.extensionManager = {registerSidebarTab(t){ window.tab = t; }};
+        ext.setup();
+        const style = document.createElement("style");
+        style.textContent = `
+        :root{--base-background:#171719;--interface-panel-surface:#252527;--secondary-background:#333336;
+        --base-foreground:#eee;--interface-stroke:#454547;--muted-foreground:#b6b6bb;
+        --p-primary-color:#74abf8;--primary-background:#2563cc;--primary-fg:white;--content-hover-bg:#394960}
+        .side-tool-bar-container{position:fixed!important;inset:0 auto 0 0;width:52px;background:#222}
+        #railButton{color:#fff;background:#393939;width:100%;height:42px;border:none}
+        .bottom-panel{position:fixed!important;inset:auto 0 0 52px;height:24px;background:#292929}
+        `;
+        document.head.append(style);
+        document.body.insertAdjacentHTML("beforeend", `<nav class="side-tool-bar-container"><button id="railButton" data-testid="${tab.id}-tab-button">Flow</button></nav>
+            <div class="side-bar-panel"><div id="sideMount"></div></div><div class="bottom-panel"></div>`);
+        host.classList.add("graph-canvas-panel");
+    });
+    await openSidebar();
+    const standalone = page.locator(".vnccs-uc2-standalone-shell .vnccs-flow-standalone");
+    const ready = async () => {
+        await standalone.locator(".workspace:not([inert]) nav button").first().waitFor();
+        for (let i=0; i<50 && !socket; i++) await page.waitForTimeout(40);
+        assert.ok(socket);
+    };
+    await ready();
+    const send = async (tool, args, session) => {
+        const {promise,resolve,reject} = Promise.withResolvers();
+        reply = resolve;
+        const timeout = setTimeout(()=>reject(new Error("MCP timeout")),5000);
+        socket.send(JSON.stringify({id:"flow",tool,args,session}));
+        const message = await promise.finally(()=>clearTimeout(timeout));
+        assert.equal(message.error,undefined);
+        return message.result;
+    };
+    const sessions = async () => (await send("sessions",{})).sessions;
+    const editors = await sessions();
+    assert.deepEqual(editors.map(e => [e.mode,e.ready,e.node_id]),[["flow",true,null]]);
+    assert.deepEqual((await send("flow",{action:"inspect"},editors[0].id)).refs,{});
+    const checkScreen = async (name,width,height) => {
+        await page.setViewportSize({width,height});
+        await page.waitForTimeout(170);
+        const bounds = await standalone.evaluate(el=>{
+            const box=el.getBoundingClientRect();
+            const metrics=["header","nav","main","#left","#right","#content","footer",".actions"].map(sel=>{
+                const item=el.shadowRoot.querySelector(sel), r=item.getBoundingClientRect();
+                return {sel,inside:r.x>=box.x-1&&r.right<=box.right+1&&r.y>=box.y-1&&r.bottom<=box.bottom+1,
+                    overflow:item.scrollWidth-item.clientWidth,width:r.width,height:r.height};
+            });
+            return {x:box.x,width:box.width,height:box.height,metrics};
+        });
+        await page.screenshot({path:resolve(output,name+".png")});
+        assert.deepEqual([bounds.x,bounds.width,bounds.height],[52,width-52,height-24]);
+        assert.ok(bounds.metrics.every(m=>m.inside&&m.overflow<=1),JSON.stringify(bounds));
+        await writeFile(resolve(output,name+".geometry.json"),JSON.stringify(bounds,null,2));
+        console.log(name,width,height);
+    };
+    await checkScreen("sidebar-empty",1366,768);
+    await standalone.getByRole("button",{name:"Create",exact:true}).click();
+    await checkScreen("sidebar-create",390,844);
+    await checkScreen("sidebar-desktop",1440,900);
+    await checkScreen("sidebar-compact",1024,600);
+    await checkScreen("sidebar-small",320,568);
+    await page.evaluate(()=>railButton.classList.remove("side-bar-button-selected"));
+    await standalone.waitFor({state:"detached"});
+    assert.equal(await page.evaluate(()=>document.body.classList.contains("vnccs-flow-standalone-mode")),false);
+    await page.setViewportSize({width:1440,height:900});
+    await page.evaluate(async ()=>{
+        const {app} = await import("/scripts/app.js");
+        app.extensionManager.registerSidebarTab = t=>{window.canvasTab=t};
+        app.extensions.find(e=>e.name==="VNCCS.UniCanvas").settings
+            .find(s=>s.id==="VNCCS.UniCanvas.StandaloneSidebar").onChange(true);
+        railButton.insertAdjacentHTML("afterend",`<button id="canvasButton" class="side-bar-button-selected" data-testid="${canvasTab.id}-tab-button">UC</button>`);
+        canvasTab.render(sideMount);
+    });
+    await page.locator(".vnccs-uc2-standalone-shell .vnccs-uc-standalone").waitFor();
+    await page.evaluate(()=>canvasButton.classList.remove("side-bar-button-selected"));
+    await openSidebar();
+    await ready();
+    assert.equal(await page.locator(".vnccs-uc2-standalone-shell").count(),1);
+    assert.equal(await standalone.locator(".creator-layout").count(),1);
+    await page.evaluate(value=>{
+        canvasTab.destroy();
+        tab.destroy();
+        if (JSON.parse(localStorage.getItem(tab.id)).sourceMode!=="Create") throw Error("Missing editor state");
+        localStorage.setItem(tab.id,value);
+    },raw);
+    socket=null;
+    await openSidebar();
+    await ready();
+    const [editor] = await sessions();
+    const command = args=>send("flow",args,editor.id);
+    const inspect = ()=>command({action:"inspect"});
+    const settled = async ()=>{
+        let result;
+        for (let i=0; i<100; i++) {
+            await page.waitForTimeout(60);
+            result=await inspect();
+            if(!result.running) break;
+        }
+        assert.equal(result.running,false);
+        assert.equal(result.error,false,result.status);
+        return result;
+    };
+    const current = await inspect();
+    assert.equal(current.complete,true);
+    await checkScreen("sidebar-result",2560,1080);
+    const light = await page.addStyleTag({content:`:root{color-scheme:light;--base-background:#f4f5f6;
+        --interface-panel-surface:white;--secondary-background:#f2f2f3;--base-foreground:#161616;
+        --muted-foreground:#555;--interface-stroke:#ddd;--content-hover-bg:#dbeaff;--p-primary-color:#2563cc}`});
+    await checkScreen("sidebar-light",1170,820);
+    await light.evaluate(el=>el.remove());
+    await command({action:"preview",stage:"body",index:1});
+    await standalone.locator(".mcp-preview").waitFor();
+    await checkScreen("sidebar-preview",812,375);
+    await standalone.getByRole("button",{name:"Zoom in"}).click();
+    assert.match(await standalone.locator(".mcp-preview img").evaluate(el=>el.style.transform),/1\.25/);
+    await standalone.getByRole("button",{name:"Close preview"}).click();
+    holdAnalysis = Promise.withResolvers();
+    const analyzePart = revision=>command({action:"analyze",stage:"detail",parent:1,model:"standard",revision});
+    const analysis = await analyzePart(current.revision);
+    await standalone.locator(".analysis-group.active").waitFor();
+    await checkScreen("sidebar-running",1280,720);
+    const stopped = await command({action:"stop",revision:analysis.revision});
+    assert.equal(stopped.running,false);
+    assert.equal(stopped.status,"Stopped");
+    holdAnalysis.resolve();
+    holdAnalysis = null;
+    await analyzePart(stopped.revision);
+    const analyzedPart = await settled();
+    await standalone.locator(".prompts").waitFor();
+    await checkScreen("sidebar-plan",375,740);
+    await checkScreen("sidebar-plan-small",320,568);
+    await checkScreen("sidebar-plan-wide",3440,1440);
+    holdGeneration = Promise.withResolvers();
+    const manual = structuredClone(analyzedPart.plans.detail.standard[1]);
+    manual[0].description = "Purple jacket fabric";
+    await command({action:"generate",stage:"detail",parent:1,revision:analyzedPart.revision,model:"standard",layers:manual});
+    assert.equal((await inspect()).running,true);
+    assert.equal(await standalone.locator(".prompts textarea").first().inputValue(),manual[0].description);
+    assert.match(await standalone.locator(".activity").textContent(),/generate/);
+    await checkScreen("sidebar-generating",1366,768);
+    holdGeneration.resolve();
+    holdGeneration = null;
+    const detail = await settled();
+    assert.equal(detail.layers.detail_1[0].name,"Fabric");
+    await checkScreen("sidebar-details",1680,960);
+    const exported = page.waitForEvent("download",{timeout:7000});
+    await command({action:"export",revision:detail.revision});
+    assert.match((await exported).suggestedFilename(),/\.psd$/i);
+    const saved = await settled();
+    await page.evaluate(()=>tab.destroy());
+    socket=null;
+    await openSidebar();
+    await ready();
+    const [reopened] = await sessions();
+    assert.notEqual(reopened.id,editor.id);
+    const restored = await send("flow",{action:"inspect"},reopened.id);
+    assert.deepEqual(restored.refs,saved.refs);
+    assert.deepEqual(restored.plans,saved.plans);
+    assert.equal(await page.evaluate(()=>node.widgets[0].value),recutState);
+    await page.evaluate(()=>tab.destroy());
+    assert.equal(await page.evaluate(()=>document.querySelectorAll(".vnccs-uc2-standalone-shell").length),0);
     await page.evaluate(()=>node.onRemoved());
     assert.deepEqual(errors,[]);
 }catch(error){
-    console.error(await page.locator(".info").textContent({timeout:500}).catch(()=>"-"));
-    await frame.screenshot({path:resolve(output,"error.png")});
+    console.error(await page.locator(".info").last().textContent({timeout:500}).catch(()=>"-"));
+    await page.screenshot({path:resolve(output,"error.png")});
     throw error;
 }finally{await browser.close()}

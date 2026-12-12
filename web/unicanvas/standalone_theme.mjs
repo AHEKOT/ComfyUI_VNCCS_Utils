@@ -1,8 +1,5 @@
 // ComfyUI theme tokens apply only to the sidebar workspace; node widgets keep their own theme.
-export const STANDALONE_STYLES = `
-.vnccs-unicanvas.vnccs-uc-standalone,
-body.vnccs-unicanvas-standalone-mode .vnccs-pe-dialog,
-body.vnccs-unicanvas-standalone-mode .vnccs-custom-select-menu {
+export const STANDALONE_TOKENS = `
   --uc-bg:var(--base-background, var(--bg-color));
   --uc-panel:var(--interface-panel-surface, var(--comfy-menu-bg));
   --uc-surface:var(--secondary-background, var(--comfy-input-bg));
@@ -19,7 +16,23 @@ body.vnccs-unicanvas-standalone-mode .vnccs-custom-select-menu {
   --uc-radius:var(--p-border-radius-sm, 4px);
   font:12px/1.4 var(--uc-font);
   border-radius:0;
-  color-scheme:inherit;
+  color-scheme:inherit;`;
+
+export function standaloneSelectStyles(scope) {
+  return `
+${scope} .vnccs-custom-select-menu { background:var(--uc-panel); color:var(--uc-text); border-color:var(--uc-border); border-radius:var(--uc-radius); box-shadow:var(--interface-floating-panel-shadow, none); }
+${scope} :is(.vnccs-custom-select-option:hover, .vnccs-custom-select-option.is-highlighted) { background:var(--uc-hover); color:var(--uc-text); }
+${scope} .vnccs-custom-select-check { color:var(--uc-accent); }
+${scope} .vnccs-custom-select-group { color:var(--uc-muted); font-weight:600; }
+${scope} .vnccs-custom-select-option:focus-visible { outline:2px solid var(--uc-accent); outline-offset:-2px; }
+`;
+}
+
+export const STANDALONE_STYLES = `
+.vnccs-unicanvas.vnccs-uc-standalone,
+body.vnccs-unicanvas-standalone-mode .vnccs-pe-dialog,
+body.vnccs-unicanvas-standalone-mode .vnccs-custom-select-menu {
+${STANDALONE_TOKENS}
 }
 .vnccs-unicanvas.vnccs-uc-standalone :is(.vnccs-uc-left, .vnccs-uc-side) {
   width:280px; padding:8px; gap:8px; zoom:var(--vnccs-uc-ui-scale); background:var(--uc-panel);
@@ -154,11 +167,7 @@ body.vnccs-unicanvas-standalone-mode :is(.vnccs-pe-head h2, .vnccs-pe-title h3, 
 body.vnccs-unicanvas-standalone-mode :is(.vnccs-pe-btn, .vnccs-pe-tab[aria-selected="true"]) { background:var(--uc-surface); border-color:var(--uc-border); color:var(--uc-text); border-radius:var(--uc-radius); }
 body.vnccs-unicanvas-standalone-mode .vnccs-pe-btn.primary { background:var(--primary-background, var(--primary-bg)); color:var(--primary-fg); height:28px; }
 body.vnccs-unicanvas-standalone-mode #vnccs-uc-help-tooltip { background:var(--interface-panel-surface, var(--comfy-menu-bg)); color:var(--base-foreground, var(--input-text)); border-color:var(--interface-stroke, var(--border-color)); border-radius:var(--p-border-radius-sm, 4px); }
-body.vnccs-unicanvas-standalone-mode .vnccs-custom-select-menu { background:var(--uc-panel); color:var(--uc-text); border-color:var(--uc-border); border-radius:var(--uc-radius); box-shadow:var(--interface-floating-panel-shadow, none); }
-body.vnccs-unicanvas-standalone-mode :is(.vnccs-custom-select-option:hover, .vnccs-custom-select-option.is-highlighted) { background:var(--uc-hover); color:var(--uc-text); }
-body.vnccs-unicanvas-standalone-mode .vnccs-custom-select-check { color:var(--uc-accent); }
-body.vnccs-unicanvas-standalone-mode .vnccs-custom-select-group { color:var(--uc-muted); font-weight:600; }
-body.vnccs-unicanvas-standalone-mode .vnccs-custom-select-option:focus-visible { outline:2px solid var(--uc-accent); outline-offset:-2px; }
+${standaloneSelectStyles("body.vnccs-unicanvas-standalone-mode")}
 @media (max-width:1100px) {
   .vnccs-unicanvas.vnccs-uc-standalone :is(.vnccs-uc-left, .vnccs-uc-side) { width:240px; }
   .vnccs-unicanvas.vnccs-uc-standalone .vnccs-uc-left { width:288px; }

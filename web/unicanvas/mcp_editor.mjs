@@ -2,14 +2,14 @@ import { attachVnccsMcp } from "../shared/mcp.mjs";
 import {
   canvasRequest, createCanvasDocument, deleteCanvasDocument, ensureCanvasDocument,
   openCanvasDocument, renameCanvasDocument,
-} from "./documents.mjs?v=1796980200000";
-import { applyLayerColorMatch, COLOR_MATCH_METHODS, importPSDFile, removeLayerBackground } from "./layer_tools.mjs?v=1796980200000";
-import { buildUniCanvasBboxCompositeCanvas } from "./modes.mjs?v=1796980200000";
-import { autoNameLayers } from "./naming.mjs?v=1796980200000";
-import { referenceSlotName } from "./prompt_guide.mjs?v=1796980200000";
-import { meshCornersToQuad } from "./transform.mjs?v=1796980200000";
+} from "./documents.mjs?v=1797092400000";
+import { applyLayerColorMatch, COLOR_MATCH_METHODS, importPSDFile, removeLayerBackground } from "./layer_tools.mjs?v=1797092400000";
+import { buildUniCanvasBboxCompositeCanvas } from "./modes.mjs?v=1797092400000";
+import { autoNameLayers } from "./naming.mjs?v=1797092400000";
+import { referenceSlotName } from "./prompt_guide.mjs?v=1797092400000";
+import { meshCornersToQuad } from "./transform.mjs?v=1797092400000";
 import { decompositionAssets, missingDecompositionAssets, rememberDecompositionSelection,
-  resolveDecompositionSelection, startDecomposition } from "./decompose.mjs?v=1796980200000";
+  resolveDecompositionSelection, startDecomposition } from "./decompose.mjs?v=1797092400000";
 
 export function attachUniCanvasMcp(widget) {
   return attachVnccsMcp(widget, widget.standalone ? "standalone" : "node", executeUniCanvasMcp);

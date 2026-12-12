@@ -1,4 +1,4 @@
-import { mingProfile } from "./studio.mjs?v=20261212-neck";
+import { mingProfile } from "./studio.mjs?v=20261212-sidebar";
 import { surface } from "./layers.mjs?v=20261212-neck";
 import { uc } from "./runtime.mjs?v=20261212-flow-guide";
 
@@ -76,16 +76,15 @@ export async function flowCommand(w, tool, a) {
     const layers = a.layers ?? w.state.plans[key]?.[variant]?.[parent.index];
     if (a.action === "generate") validate(layers, page === 4);
     w.state.mingModels[key] = profile;
-    w.go(page, true);
+    const plans = (w.state.plans[key] ??= {})[variant] ??= {};
+    if (a.action === "generate") plans[parent.index] = layers;
+    w.go(page, true, page === 5 ? parent.index : undefined);
     void w.perform(async job => {
-        const plans = (w.state.plans[key] ??= {})[variant] ??= {};
         if (a.action === "analyze") {
-            const data = await job.run("Analyzing " + parent.name,
-                id => w.requestPlan(id, key, profile, parent, job.signal), false);
-            validate(data.layers, page === 4);
-            plans[parent.index] = data.layers;
+            const proposed = await w.analyzeLayers(job, page, [parent], profile);
+            validate(proposed[parent.index], page === 4);
+            Object.assign(plans, proposed);
         } else {
-            plans[parent.index] = layers;
             await w.runSeparation(job, page, [parent], plans, profile);
         }
     });

@@ -1,0 +1,4 @@
+interface:
+  display_name: "VNCCS Flow MCP"
+  short_description: "Decompose characters into layered PSDs for Live2D"
+  default_prompt: "Use $vnccs-flow-mcp to inspect the current VNCCS Flow character and propose a Live2D layer plan."

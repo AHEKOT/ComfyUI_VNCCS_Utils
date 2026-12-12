@@ -7,7 +7,7 @@
  */
 
 import { app } from "../../../scripts/app.js";
-import { STANDALONE_STYLES } from "./standalone_theme.mjs?v=1796980200000";
+import { STANDALONE_STYLES } from "./standalone_theme.mjs?v=1797092400000";
 
 export const UNICANVAS_STANDALONE_STORAGE_KEY = "vnccs-unicanvas-standalone";
 
@@ -42,25 +42,25 @@ const TRUE_FULLSCREEN_ICON_SVG =
 const UNICANVAS_MODE_STYLES = `
 .vnccs-uc2-standalone-shell { position: fixed; top: 0; bottom: 0; display: flex; z-index: 1; visibility: visible; pointer-events: auto; background: var(--base-background, var(--bg-color)); }
 .vnccs-uc2-standalone-shell > .vnccs-unicanvas { flex: 1 1 auto; width: 100%; min-width: 0; min-height: 0; }
-body.${UNICANVAS_STANDALONE_BODY_CLASS} #comfyui-body-top,
-body.${UNICANVAS_STANDALONE_BODY_CLASS} .comfyui-body-top,
-body.${UNICANVAS_STANDALONE_BODY_CLASS} #comfy-menu,
-body.${UNICANVAS_STANDALONE_BODY_CLASS} .comfyui-menu { display: none !important; }
+body:is(.${UNICANVAS_STANDALONE_BODY_CLASS},.vnccs-flow-standalone-mode) #comfyui-body-top,
+body:is(.${UNICANVAS_STANDALONE_BODY_CLASS},.vnccs-flow-standalone-mode) .comfyui-body-top,
+body:is(.${UNICANVAS_STANDALONE_BODY_CLASS},.vnccs-flow-standalone-mode) #comfy-menu,
+body:is(.${UNICANVAS_STANDALONE_BODY_CLASS},.vnccs-flow-standalone-mode) .comfyui-menu { display: none !important; }
 /* Standalone owns the page from its top edge; workflow chrome belongs to graph mode. */
-body.${UNICANVAS_STANDALONE_BODY_CLASS} #graph-canvas-container { position: fixed !important; inset: 0 !important; width: 100% !important; height: 100% !important; }
-body.${UNICANVAS_STANDALONE_BODY_CLASS} .workflow-tabs-container,
-body.${UNICANVAS_STANDALONE_BODY_CLASS} [data-testid="topbar-workflow-tabs"],
-body.${UNICANVAS_STANDALONE_BODY_CLASS} div:has(+ .splitter-overlay-bottom),
-body.${UNICANVAS_STANDALONE_BODY_CLASS} div:has(+ [data-testid="graph-canvas-gutter"]) { display: none !important; }
-body.${UNICANVAS_STANDALONE_BODY_CLASS} .splitter-overlay-bottom,
-body.${UNICANVAS_STANDALONE_BODY_CLASS} [data-testid="graph-canvas-gutter"] { margin: 0 !important; }
-body.${UNICANVAS_STANDALONE_BODY_CLASS} .graph-canvas-panel { visibility: hidden; }
-body.${UNICANVAS_STANDALONE_BODY_CLASS} .side-bar-panel:has([data-vnccs-unicanvas-mount]),
-body.${UNICANVAS_STANDALONE_BODY_CLASS} .side-bar-panel:has([data-vnccs-unicanvas-mount]) + .p-splitter-gutter { display: none !important; }
+body:is(.${UNICANVAS_STANDALONE_BODY_CLASS},.vnccs-flow-standalone-mode) #graph-canvas-container { position: fixed !important; inset: 0 !important; width: 100% !important; height: 100% !important; }
+body:is(.${UNICANVAS_STANDALONE_BODY_CLASS},.vnccs-flow-standalone-mode) .workflow-tabs-container,
+body:is(.${UNICANVAS_STANDALONE_BODY_CLASS},.vnccs-flow-standalone-mode) [data-testid="topbar-workflow-tabs"],
+body:is(.${UNICANVAS_STANDALONE_BODY_CLASS},.vnccs-flow-standalone-mode) div:has(+ .splitter-overlay-bottom),
+body:is(.${UNICANVAS_STANDALONE_BODY_CLASS},.vnccs-flow-standalone-mode) div:has(+ [data-testid="graph-canvas-gutter"]) { display: none !important; }
+body:is(.${UNICANVAS_STANDALONE_BODY_CLASS},.vnccs-flow-standalone-mode) .splitter-overlay-bottom,
+body:is(.${UNICANVAS_STANDALONE_BODY_CLASS},.vnccs-flow-standalone-mode) [data-testid="graph-canvas-gutter"] { margin: 0 !important; }
+body:is(.${UNICANVAS_STANDALONE_BODY_CLASS},.vnccs-flow-standalone-mode) .graph-canvas-panel { visibility: hidden; }
+body:is(.${UNICANVAS_STANDALONE_BODY_CLASS},.vnccs-flow-standalone-mode) .side-bar-panel:has([data-vnccs-unicanvas-mount]),
+body:is(.${UNICANVAS_STANDALONE_BODY_CLASS},.vnccs-flow-standalone-mode) .side-bar-panel:has([data-vnccs-unicanvas-mount]) + .p-splitter-gutter { display: none !important; }
 /* Share ComfyUI's overlay context; its rail, menus and dock stay above our workspace. */
-body.${UNICANVAS_STANDALONE_BODY_CLASS} .side-tool-bar-container,
-body.${UNICANVAS_STANDALONE_BODY_CLASS} .bottom-panel,
-body.${UNICANVAS_STANDALONE_BODY_CLASS} .p-splitter-gutter:has(+ .bottom-panel) { position: relative; z-index: 2; }
+body:is(.${UNICANVAS_STANDALONE_BODY_CLASS},.vnccs-flow-standalone-mode) .side-tool-bar-container,
+body:is(.${UNICANVAS_STANDALONE_BODY_CLASS},.vnccs-flow-standalone-mode) .bottom-panel,
+body:is(.${UNICANVAS_STANDALONE_BODY_CLASS},.vnccs-flow-standalone-mode) .p-splitter-gutter:has(+ .bottom-panel) { position: relative; z-index: 2; }
 .vnccs-uc-stage-wrap { position: relative; }
 .vnccs-uc2-fullscreen-btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .vnccs-uc2-fullscreen-btn.exit { background: #e5484d; border-color: #e5484d; color: #fff; }
@@ -976,7 +976,7 @@ function applyUniCanvasStandaloneShellInset(shell, doc) {
   shell.style.bottom = `${hostBottom - bottom}px`;
 }
 
-function watchUniCanvasStandaloneTab(onChange) {
+function watchStandaloneTab(onChange, tabId, iconClass) {
   const state = { button: null, buttonObserver: null, scanObserver: null, disposed: false };
   const evaluate = () => {
     if (state.disposed || !state.button) return;
@@ -992,8 +992,8 @@ function watchUniCanvasStandaloneTab(onChange) {
   const scan = () => {
     if (state.disposed) return;
     if (state.button && state.button.isConnected) return;
-    const byTestId = document.querySelector(`[data-testid="${UNICANVAS_STANDALONE_TAB_ID}-tab-button"]`);
-    const iconEl = byTestId || document.querySelector(`.${UNICANVAS_SIDEBAR_ICON_CLASS}`);
+    const byTestId = document.querySelector(`[data-testid="${tabId}-tab-button"]`);
+    const iconEl = byTestId || document.querySelector(`.${iconClass}`);
     const button = byTestId || iconEl?.closest?.("button") || null;
     if (button) {
       state.scanObserver?.disconnect();
@@ -1044,10 +1044,8 @@ export function syncUniCanvasStandaloneSidebarTab(UniCanvasWidgetClass, enabled)
   handle.dispose();
 }
 
-export function registerUniCanvasStandaloneSidebarTab(UniCanvasWidgetClass) {
-  const extensionManager = app?.extensionManager;
-  const registerSidebarTab = extensionManager?.registerSidebarTab;
-  if (typeof registerSidebarTab !== "function") return null;
+// Keep the native sidebar, dock and overlay geometry identical for standalone editors.
+export function standaloneWorkspace(tabId, iconClass, onActive) {
   ensureUniCanvasModeStyles();
   let widget = null;
   let shell = null;
@@ -1065,7 +1063,7 @@ export function registerUniCanvasStandaloneSidebarTab(UniCanvasWidgetClass) {
     if (!widget) return;
     if (active) {
       if (widget._vnccsFullscreen) exitUniCanvasFullscreen(widget);
-      document.body.classList.add(UNICANVAS_STANDALONE_BODY_CLASS);
+      onActive(true);
       if (!shell) {
         shell = document.createElement("div");
         shell.className = "vnccs-uc2-standalone-shell";
@@ -1101,7 +1099,7 @@ export function registerUniCanvasStandaloneSidebarTab(UniCanvasWidgetClass) {
     } else {
       // Leaving the tab restores the standard ComfyUI chrome.
       if (widget._vnccsFullscreen) exitUniCanvasFullscreen(widget);
-      document.body.classList.remove(UNICANVAS_STANDALONE_BODY_CLASS);
+      onActive(false);
       if (windowResizeHandler) window.removeEventListener("resize", windowResizeHandler);
       windowResizeHandler = null;
       layoutObserver?.disconnect();
@@ -1125,13 +1123,48 @@ export function registerUniCanvasStandaloneSidebarTab(UniCanvasWidgetClass) {
     syncStandaloneChrome();
   };
 
+  return {
+    mount(container, editor) {
+      widget = editor;
+      mountContainer = container;
+      container.dataset.vnccsUnicanvasMount = "";
+      if (!tabWatcher) tabWatcher = watchStandaloneTab(setActive, tabId, iconClass);
+      if (!containerObserver && typeof IntersectionObserver === "function") {
+        // Belt and braces: hiding/unmounting the tab panel also restores chrome.
+        containerObserver = new IntersectionObserver((entries) => {
+          for (const entry of entries) {
+            // The panel empties (and stops intersecting) once the widget moves into the
+            // full-screen shell, so only an unselected tab button may end standalone mode.
+            if (!entry.isIntersecting && !tabWatcher?.isSelected()) setActive(false);
+          }
+        });
+      }
+      containerObserver?.observe(container);
+      setActive(true);
+    },
+    unmount() {
+      setActive(false);
+      tabWatcher?.dispose();
+      tabWatcher = null;
+      containerObserver?.disconnect();
+      containerObserver = null;
+      mountContainer = null;
+      widget = null;
+    },
+  };
+}
+
+export function registerUniCanvasStandaloneSidebarTab(UniCanvasWidgetClass) {
+  const extensionManager = app?.extensionManager;
+  const registerSidebarTab = extensionManager?.registerSidebarTab;
+  if (typeof registerSidebarTab !== "function") return null;
+  let widget = null;
+  const workspace = standaloneWorkspace(UNICANVAS_STANDALONE_TAB_ID, UNICANVAS_SIDEBAR_ICON_CLASS, active => {
+    if (active) document.body.classList.add(UNICANVAS_STANDALONE_BODY_CLASS);
+    else document.body.classList.remove(UNICANVAS_STANDALONE_BODY_CLASS);
+  });
   const teardown = () => {
-    setActive(false);
-    tabWatcher?.dispose();
-    tabWatcher = null;
-    containerObserver?.disconnect();
-    containerObserver = null;
-    mountContainer = null;
+    workspace.unmount();
     // The history-isolation capture must never undo into a disposed widget.
     standaloneHistoryWidget = null;
     // Flush and clear the pending persistence timer before disposal.
@@ -1147,8 +1180,6 @@ export function registerUniCanvasStandaloneSidebarTab(UniCanvasWidgetClass) {
     icon: `pi pi-images ${UNICANVAS_SIDEBAR_ICON_CLASS}`,
     type: "custom",
     render(container) {
-      mountContainer = container;
-      container.dataset.vnccsUnicanvasMount = "";
       if (!widget) widget = createStandaloneWidget(UniCanvasWidgetClass);
       standaloneHistoryWidget = widget;
       // Read-only E2E hook (tests/e2e): exposes full-resolution layer pixels
@@ -1172,19 +1203,7 @@ export function registerUniCanvasStandaloneSidebarTab(UniCanvasWidgetClass) {
           return layer?.pose ? JSON.parse(JSON.stringify(layer.pose)) : null;
         },
       };
-      if (!tabWatcher) tabWatcher = watchUniCanvasStandaloneTab(setActive);
-      if (!containerObserver && typeof IntersectionObserver === "function") {
-        // Belt and braces: hiding/unmounting the tab panel also restores chrome.
-        containerObserver = new IntersectionObserver((entries) => {
-          for (const entry of entries) {
-            // The panel empties (and stops intersecting) once the widget moves into the
-            // full-screen shell, so only an unselected tab button may end standalone mode.
-            if (!entry.isIntersecting && !tabWatcher?.isSelected()) setActive(false);
-          }
-        });
-      }
-      containerObserver?.observe(container);
-      setActive(true);
+      workspace.mount(container, widget);
     },
     destroy() {
       teardown();

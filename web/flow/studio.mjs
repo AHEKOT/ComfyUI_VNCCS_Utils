@@ -70,6 +70,8 @@ function parseState(raw) {
 export class FlowStudio {
     constructor(node, field) {
         this.node = node;
+        this.standalone = !!node.flowStandalone;
+        this._mcpRevision = 0;
         this.field = field;
         this.container = element("div", "vnccs-flow");
         this.root = this.container.attachShadow({ mode: "open" });
@@ -82,11 +84,27 @@ export class FlowStudio {
         this.tags = {};
         this.creatorTheme = element("style");
         this.root.append(this.creatorTheme);
-        enableUniCanvasGraphNavigationForwarding(this.workspace);
-        this.workspace.addEventListener("keydown", event => event.stopPropagation());
+        if (!this.standalone) enableUniCanvasGraphNavigationForwarding(this.workspace);
+        this.workspace.addEventListener("keydown", event => {
+            if (event.key === "Escape") this.$(".mcp-preview")?.remove();
+            event.stopPropagation();
+        });
         this.workspace.addEventListener("keyup", event => event.stopPropagation());
         this.installViewport();
         this.restore();
+    }
+
+    showPreview(src, { stage, parent, index }) {
+        const key = stage === "detail" ? "detail_" + parent : stage;
+        const name = this.media[key]?.[index]?.name || (stage === "result" ? "Composite" : "Full body");
+        const overlay = element("div", "mcp-preview check");
+        const close = button("", () => overlay.remove());
+        close.title = close.ariaLabel = "Close preview";
+        close.append(element("span", "", name), "×");
+        overlay.append(image(src), close);
+        this.$(".mcp-preview")?.remove();
+        this.$("#stage").append(overlay);
+        this.fit();
     }
 
     installViewport() {
@@ -95,6 +113,8 @@ export class FlowStudio {
         let zoom = 1, x = 0, y = 0, drag;
         const update = () => {
             this.view.style.transform = "translate(" + x + "px," + y + "px) scale(" + zoom + ")";
+            const preview = stage.querySelector(".mcp-preview img");
+            if (preview) preview.style.transform = this.view.style.transform;
             output.value = Math.round(zoom * 100) + "%";
         };
         this.fit = () => { zoom = 1; x = y = 0; drag = null; update(); };
@@ -112,7 +132,7 @@ export class FlowStudio {
             scale(Math.exp(-event.deltaY * 0.0015));
         };
         stage.onpointerdown = event => {
-            if (event.button !== 0) return;
+            if (event.button !== 0 || event.target.closest("button")) return;
             stage.setPointerCapture(event.pointerId);
             const ratio = stage.clientWidth / stage.getBoundingClientRect().width;
             drag = { id: event.pointerId, ratio, x: event.clientX * ratio - x, y: event.clientY * ratio - y };
@@ -125,7 +145,7 @@ export class FlowStudio {
         };
         stage.onlostpointercapture = () => { drag = null; };
         this.observer = new ResizeObserver(() => {
-            uc.updateMainUIScale.call(this);
+            if (!this.standalone) uc.updateMainUIScale.call(this);
             this.layoutLayers();
             this.layoutComposite();
         });
@@ -141,6 +161,7 @@ export class FlowStudio {
         this.loading?.abort();
         const controller = this.loading = new AbortController();
         const { signal } = controller;
+        this.parentIndex = undefined;
         this.workspace.inert = true;
         this.info("Loading Flow…");
         try {
@@ -334,10 +355,11 @@ export class FlowStudio {
         return Boolean([true, m.frames, m.full, m.portrait, m.head, m.body, this.complete()][page]);
     }
 
-    go(page, review = false) {
+    go(page, review = false, parentIndex) {
         if (this.job || !this.available(page)) return;
         this.state.page = page;
         this.review = review;
+        this.parentIndex = parentIndex;
         this.fit();
         this.render({ entering: true });
         this.sync();
@@ -345,6 +367,7 @@ export class FlowStudio {
 
     render({ entering = false } = {}) {
         this.mingCards?.abort();
+        this.mingStatus = null;
         this.creatorUI?.dispose();
         this.creatorUI = null;
         this.wizard?.remove();
@@ -356,11 +379,14 @@ export class FlowStudio {
         this.$("nav").replaceChildren(...titles.map((name, i) => {
             const b = button(name, () => this.go(i), icons[i], p === i ? "on" : "");
             b.disabled = !this.available(i);
+            b.title = name;
+            if (p === i) b.setAttribute("aria-current", "step");
             return b;
         }));
         const title = this.$("#title");
         title.textContent = ["Reference", "A-pose", "Portrait", "Portrait", "Full body", "Full body", "Composite"][p];
         title.insertAdjacentHTML("afterbegin", icon("eye"));
+        this.$(".mcp-preview")?.remove();
         this.view.replaceChildren();
         this.content.replaceChildren();
         this.content.scrollTop = this.content.scrollLeft = 0;
@@ -696,7 +722,7 @@ export class FlowStudio {
             const changed = profile !== mingProfile(models, key);
             models[key] = profile;
             if (changed) {
-                this.go(this.state.page, true);
+                this.go(this.state.page, true, this.parentIndex);
                 return;
             }
             picker.classList.remove("is-open");
@@ -799,56 +825,33 @@ export class FlowStudio {
     }
 
     layers(page) {
-        const s = this.state, key = stages[page], inputs = this.inputs(page);
+        const s = this.state, key = stages[page];
+        const single = page === 5 && this.parentIndex !== undefined;
+        const inputs = this.inputs(page).filter(p => !single || p.index === this.parentIndex);
         const profile = mingProfile(s.mingModels, key);
         const planKey = profile || "standard";
         const saved = s.plans[key]?.[planKey];
         const plans = inputs.every(p => saved?.[p.index]) ? saved : null;
         const done = page === 5 ? this.complete() : this.media[key];
-        if (done && !this.review) {
+        const results = done || (single && this.media["detail_" + this.parentIndex]);
+        if (results && !this.review) {
             this.board(page);
-            this.actions(button("Review prompts", () => this.go(page, true), "edit"),
-                button(["Body layers", "Detail layers", "View result"][page - 3], () => this.go(page + 1), "next", "primary"));
+            if (single) this.scrollToParent(this.parentIndex);
+            this.actions(button("Review prompts", () => this.go(page, true, this.parentIndex), "edit"),
+                done && button(["Body layers", "Detail layers", "View result"][page - 3], () => this.go(page + 1), "next", "primary"));
             return;
         }
-        this.heading(titles[page] + " layer plan", plans ? "LLM proposal" : "Ming model");
+        this.heading(titles[page] + " layer plan", plans ? (this.standalone ? "Review" : "LLM proposal") : "Ming model");
         const wrap = element("div", "wrap layer-plan");
         this.content.append(wrap);
-        const onStatus = this.mingSettings(wrap, key);
-        const back = done && button("Back", () => this.go(page));
+        this.mingStatus = this.mingSettings(wrap, key);
+        const back = results && button("Back", () => this.go(page, false, this.parentIndex));
         const analyze = async job => {
-            const proposed = {};
-            this.heading(titles[page] + " layer plan", "Visual analysis");
-            wrap.replaceChildren();
-            const groups = inputs.map(parent => {
-                const group = element("div", "analysis-group");
-                const art = element("div", "art check");
-                art.append(image(parent.image));
-                const status = element("p", "", "Waiting");
-                const details = element("div");
-                details.append(element("h3", "", parent.name), status);
-                group.append(art, details);
-                wrap.append(group);
-                return { group, status };
-            });
-            for (const [i, parent] of inputs.entries()) {
-                const { group, status } = groups[i];
-                group.classList.add("active");
-                status.textContent = "Identifying layers…";
-                if (group.offsetTop + group.offsetHeight > this.content.scrollTop + this.content.clientHeight)
-                    this.content.scrollTop = group.offsetTop - 16;
-                const label = "Analyzing " + parent.name + " · " + (i + 1) + "/" + inputs.length;
-                const data = await job.run(label, debug_id => {
-                    job.report(label, i / inputs.length);
-                    return this.requestPlan(debug_id, key, profile, parent, job.signal);
-                }, false);
-                proposed[parent.index] = data.layers;
-                group.classList.remove("active");
-                status.textContent = data.layers.map(layer => layer.name).join(" · ");
-            }
+            const proposed = await this.analyzeLayers(job, page, inputs, profile);
             // Keep reviewed edits per model. Old unversioned drafts cannot identify their template.
             if (!s.plans[key] || Object.hasOwn(s.plans[key], 0)) s.plans[key] = {};
-            s.plans[key][planKey] = proposed;
+            if (single) Object.assign(s.plans[key][planKey] ??= {}, proposed);
+            else s.plans[key][planKey] = proposed;
             this.review = true;
         };
         if (!plans) {
@@ -869,8 +872,42 @@ export class FlowStudio {
             wrap.append(list);
         }
         const confirm = this.primary("Confirm & generate",
-            job => this.runSeparation(job, page, inputs, plans, profile, onStatus), "spark");
+            job => this.runSeparation(job, page, inputs, plans, profile), "spark");
         this.actions(back, button("Analyze again", () => this.perform(analyze), "spark"), confirm);
+    }
+
+    async analyzeLayers(job, page, inputs, profile) {
+        const key = stages[page], wrap = this.$(".layer-plan");
+        this.heading(titles[page] + " layer plan", "Visual analysis");
+        wrap.replaceChildren();
+        const groups = inputs.map(parent => {
+            const group = element("div", "analysis-group");
+            const art = element("div", "art check");
+            art.append(image(parent.image));
+            const status = element("p", "", "Waiting");
+            const details = element("div");
+            details.append(element("h3", "", parent.name), status);
+            group.append(art, details);
+            wrap.append(group);
+            return { group, status };
+        });
+        const proposed = {};
+        for (const [i, parent] of inputs.entries()) {
+            const { group, status } = groups[i];
+            group.classList.add("active");
+            status.textContent = "Identifying layers…";
+            if (group.offsetTop + group.offsetHeight > this.content.scrollTop + this.content.clientHeight)
+                this.content.scrollTop = group.offsetTop - 16;
+            const label = "Analyzing " + parent.name + " · " + (i + 1) + "/" + inputs.length;
+            const data = await job.run(label, debug_id => {
+                job.report(label, i / inputs.length);
+                return this.requestPlan(debug_id, key, profile, parent, job.signal);
+            }, false);
+            proposed[parent.index] = data.layers;
+            group.classList.remove("active");
+            status.textContent = data.layers.map(layer => layer.name).join(" · ");
+        }
+        return proposed;
     }
 
     requestPlan(debug_id, stage, tachie, parent, signal) {
@@ -879,7 +916,8 @@ export class FlowStudio {
             head_guide: headGuide }, signal);
     }
 
-    async runSeparation(job, page, inputs, plans, profile, onStatus) {
+    async runSeparation(job, page, inputs, plans, profile) {
+        const onStatus = this.mingStatus;
         const s = this.state, key = stages[page];
         if (inputs.some(p => plans[p.index].some(spec => !spec.description.trim()))) throw new Error("Complete the layer descriptions.");
         let selection;
@@ -887,9 +925,10 @@ export class FlowStudio {
         const pending = { ...this.media };
         const refs = {};
         const empty = [];
-        if (page === 5) this.board(page, undefined, pending);
+        if (page === 5 && this.parentIndex === undefined) this.board(page, undefined, pending);
         for (const [i, parent] of inputs.entries()) {
             const label = "Separating " + parent.name + " · " + (i + 1) + "/" + inputs.length;
+            job.report(label, i / inputs.length);
             const specs = plans[parent.index];
             const cacheKey = page === 5 ? "detail_" + parent.index : key;
             // An indivisible parent already has its final RGBA pixels. Avoid a lossy second pass.
@@ -959,6 +998,12 @@ export class FlowStudio {
         const limit = Math.max(1, Math.floor((board.clientWidth - 2 * 14 + 10) / (165 + 10)));
         const rows = Math.ceil(count / Math.min(ideal, limit));
         board.style.setProperty("--columns", Math.ceil(count / rows));
+    }
+
+    scrollToParent(index) {
+        const board = this.content.querySelector(".board");
+        const column = board?.children[index];
+        if (column) this.content.scrollTop = Math.max(0, column.offsetTop - board.offsetTop - 14);
     }
 
     board(page, active, m = this.media) {

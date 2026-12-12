@@ -1,12 +1,12 @@
 import { app } from "../../scripts/app.js";
-import { FlowStudio } from "./flow/studio.mjs?v=20261212-neck";
-import { attachVnccsMcp } from "./shared/mcp.mjs";
-import { flowCommand } from "./flow/mcp.mjs?v=20261212-neck";
+import { FlowStudio } from "./flow/studio.mjs?v=20261212-sidebar";
+import { registerFlowSidebar } from "./flow/standalone.mjs?v=20261212-sidebar";
 
 const minimum = [1020, 900];
 
 app.registerExtension({
     name: "VNCCS.Flow",
+    setup() { registerFlowSidebar(app.extensionManager, FlowStudio); },
     beforeRegisterNodeDef(type, data) {
         if (data.name !== "VNCCS_Flow") return;
         const proto = type.prototype;
@@ -20,8 +20,6 @@ app.registerExtension({
             field.computeSize = () => [0, -4];
             if (field.element) field.element.style.display = "none";
             this.flowStudio = new FlowStudio(this, field);
-            const studio = this.flowStudio;
-            studio.detachMcp = attachVnccsMcp(studio, "flow", flowCommand);
             const widget = this.addDOMWidget("flow_ui", "ui", this.flowStudio.container, {
                 serialize: false, hideOnZoom: false, getMinHeight: () => minimum[1] - 64,
             });
