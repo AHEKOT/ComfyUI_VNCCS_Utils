@@ -66,7 +66,7 @@ const responses = {
     "sam3d/render_mesh_overlay":{mesh:{}},
     "unicanvas/decompose/assets":{assets:{model:[{variant:"int8_convrot",installed:true}],encoder:[{variant:"w4a8",installed:true}],vae:[{installed:true}]}},
 };
-let png, data, holdSplit, holdAnalysis, holdGeneration;
+let png, data, holdSplit, holdAnalysis, holdGeneration, holdPose;
 const analyzed=[], headStarted=Promise.withResolvers(), pendingHead=Promise.withResolvers(), pendingFins=Promise.withResolvers();
 await page.route("**/*",async route=>{
     const req=route.request(), path=new URL(req.url()).pathname, key=path.slice("/vnccs/".length);
@@ -115,7 +115,11 @@ await page.route("**/*",async route=>{
         assert.match(info.hair,/red hair/);
         json={positive:[info.hair,info.style_prompt].join(", "),negative:"test"};
     }
-    else if(key==="unicanvas/draw"){draws.push(input);json={image:{filename:"sample.png",type:"temp"}}}
+    else if(key==="unicanvas/draw"){
+        draws.push(input);
+        if (holdPose) await holdPose.promise;
+        json={image:{filename:"sample.png",type:"temp"}};
+    }
     else if(key==="flow/plan"){
         if(holdAnalysis) await holdAnalysis.promise;
         analyzed.push(input.parent);
@@ -138,6 +142,14 @@ await page.route("**/*",async route=>{
     return route.fulfill({json});
 });
 const frame=page.locator("#host");
+const sourceControls = editor => editor.evaluate(el => {
+    const root = el.shadowRoot;
+    return [root.querySelector("#right"), ...root.querySelectorAll("#content > .wrap > .row:first-child > button")].map(item => {
+        const {x,y,width}=item.getBoundingClientRect();
+        return [x,y,width];
+    });
+});
+
 const click=name=>page.getByRole("button",{name,exact:true}).last().click({timeout:5000});
 const idle=async()=>{
     await page.waitForFunction(()=>window.studio&&!studio.job&&!studio.workspace.inert,null,{timeout:25000});
@@ -168,7 +180,14 @@ try{
     data=await page.evaluate(()=>Object.fromEntries(["","Head","Jacket","Fins","Portrait","Fabric","Left fin","Right fin","Mouth"].map(n=>[n,sample(n==="Portrait"?"Head":n)])));
     png=Buffer.from(data[""].split(",")[1],"base64");
     await capture("empty",1020,900,.8);
-    await click("Create");await click("Anima");
+    const graphEditor=frame.locator(".vnccs-flow");
+    assert.equal(await graphEditor.locator(".brand").count(),0);
+    assert.doesNotMatch(await graphEditor.locator(".workspace").innerText(),/Character Creator/);
+    const graphControls=await sourceControls(graphEditor);
+    assert.equal(graphControls.length,4);
+    await click("Create");
+    assert.deepEqual(await sourceControls(graphEditor),graphControls);
+    await click("Anima");
     if(creatorRoot){
         await click("Qwen Image 2.1");
         await click("Male");
@@ -204,7 +223,12 @@ try{
     const normal=await capture("creator");
     const large=await capture("wide",3960,3000,.44);
     assert.ok(large/.44>2.5*normal);
+    await capture("ultrawide",3440,1080,.5);
+    const preview=await graphEditor.locator("#left").boundingBox();
+    assert.ok(preview.width<preview.height*.8 && preview.width<3440*.5/3);
     await capture("compact",1020,900);
+    const dice=graphEditor.getByRole("button",{name:"Toggle random seed"});
+    assert.equal(await dice.getAttribute("aria-pressed"),"true");
     const slider=await page.locator("input.vnccs-creator-resolution-slider").boundingBox();
     await page.mouse.move(slider.x+10,slider.y+slider.height/2);await page.mouse.down();
     await page.mouse.move(slider.x+slider.width*.5,slider.y+slider.height/2);
@@ -213,14 +237,26 @@ try{
     await click("Create character");await idle();
     assert.equal(draws[0].settings.generation_mode,"anima");
     assert.match(draws[0].settings.positive,/ink illustration/);
-    await click("Illustrious");await click("Create character");await idle();
+    assert.ok(Number.isSafeInteger(draws[0].settings.seed)&&draws[0].settings.seed>0);
+    assert.equal(await graphEditor.locator(".seed-row input").inputValue(),String(draws[0].settings.seed));
+    await click("Illustrious");await dice.click();
+    await graphEditor.locator(".seed-row input").fill("123456");
+    await click("Create character");await idle();
+    assert.equal(draws[1].settings.seed,123456);
+    assert.equal(await dice.getAttribute("aria-pressed"),"false");
     assert.equal(draws[1].settings.generation_mode,"sdxl");
     assert.ok(!draws[0].pose_edit&&!draws[1].pose_edit);
-    const picker=page.waitForEvent("filechooser");
+    const beforeUpload=await sourceControls(graphEditor);
+    let fileDialogs = 0;
+    page.on("filechooser", () => fileDialogs++);
     await click("Upload");
+    assert.equal(fileDialogs,0);
+    const picker=page.waitForEvent("filechooser");
+    await click("Upload character");
     await (await picker).setFiles({name:"Upload.png",mimeType:"image/png",buffer:png});
     await idle();
     assert.equal(await page.locator("#content p").textContent(),"Upload.png");
+    assert.deepEqual(await sourceControls(graphEditor),beforeUpload);
     await capture("upload",3960,3000,.44);
     await click("VNCCS");await page.locator("select").click();
     await page.locator(".vnccs-custom-select-option").getByText("Aurelia",{exact:true}).click({timeout:3000});await idle();
@@ -234,24 +270,68 @@ try{
     await capture("sprites");
     await click("Prepare poses");await idle();await capture("poses",3960,3000,.44);
     assert.equal(await page.locator("textarea").count(),0);
-    await click("Generate a-pose");await idle();
+    assert.ok(await graphEditor.locator("#pose-switch button").last().isDisabled());
+    const posePanel = graphEditor.locator("#pose-panel");
+    await posePanel.getByRole("button",{name:"Zoom in"}).click();
+    assert.equal(await posePanel.locator("output").textContent(),"125%");
+    assert.equal(await graphEditor.locator("#left output").textContent(),"100%");
+    await posePanel.getByRole("button",{name:"Fit to view"}).click();
+    const sizeLabel = graphEditor.locator(".pose-dimensions span");
+    const oldSize = await sizeLabel.textContent();
+    await graphEditor.locator("#content input[type=range]").press("End");
+    assert.notEqual(await sizeLabel.textContent(),oldSize);
+    assert.equal(await graphEditor.locator("#frame-size").textContent(),await sizeLabel.textContent());
+    await click("Reset settings");
+    assert.equal(await sizeLabel.textContent(),oldSize);
+    await click("Generate A-pose");await idle();
+    assert.ok(draws[2].settings.seed>0);
+    assert.equal(await graphEditor.locator(".actions button:first-child:not(.primary)").textContent(),"Regenerate A-pose");
+    assert.equal(await graphEditor.locator(".actions .primary:last-child").textContent(),"Portrait");
+    assert.equal(await graphEditor.locator("#pose-switch button").last().getAttribute("aria-pressed"),"true");
+    await click("Pose guide");
+    assert.ok(await page.evaluate(()=>studio.$("#pose-frame img").src===studio.media.frames[0].image &&
+        studio.$("#view img").src===studio.media.source.image));
+    await posePanel.getByRole("button",{name:"Result",exact:true}).click();
+    assert.ok(await page.evaluate(()=>studio.$("#pose-frame img").src===studio.media.full.image));
     const original=await page.evaluate(()=>({...studio.state.refs}));
-    // Reopen a saved portrait with a mannequin from before framing was tracked.
-    snapshots.get(original.frames).flow[1]={image:data["Jacket"],width:144,height:256};
+    const frames=snapshots.get(original.frames).flow;
+    assert.equal(frames.length,1);
+    assert.equal(draws[2].pose_edit.image1,frames[0].image);
+    assert.equal(draws[2].settings.positive,frames[0].positive);
+    // Older saves can still include a second mannequin. Portrait must ignore it.
+    frames.push({image:data["Jacket"],width:144,height:256});
     await page.evaluate(()=>node.onConfigure());await idle();
     await click("Portrait");await idle();
-    const refreshed=await page.evaluate(()=>({...studio.state.refs}));
-    assert.equal(refreshed.full,original.full);
-    assert.notEqual(refreshed.frames,original.frames);
-    const [full,portrait]=snapshots.get(refreshed.frames).flow;
-    assert.deepEqual(full,snapshots.get(original.frames).flow[0]);
-    assert.notEqual(portrait.image,data["Jacket"]);
+    assert.deepEqual(await page.evaluate(()=>studio.state.refs),original);
+    assert.equal(await posePanel.locator("#pose-frame img").getAttribute("src"),null);
+    assert.ok(await posePanel.locator("#pose-frame img").isHidden());
     await page.evaluate(()=>node.onConfigure());await idle();
-    assert.equal(await page.evaluate(()=>studio.state.refs.frames),refreshed.frames);
-    await capture("portrait",1020,900);await click("Generate portrait");await idle();
-    assert.equal(draws.at(-1).pose_edit.image1,portrait.image);
-    assert.deepEqual(draws.slice(2).map(d=>[d.settings.generation_mode,!!d.pose_edit]),[["qwen_image21",true],["qwen_image21",true]]);
-    for(const draw of draws.slice(2))assert.equal(draw.settings.positive,await page.evaluate(()=>studio.media.frames[0].positive));
+    assert.equal(await page.evaluate(()=>studio.state.refs.frames),original.frames);
+    await capture("portrait",1020,900);await dice.click();
+    await click("Generate portrait");await idle();
+    const portrait=draws[3];
+    assert.equal(portrait.settings.seed,draws[2].settings.seed);
+    assert.equal(portrait.pose_edit,undefined);
+    assert.equal(portrait.settings.edit_use_layers_as_reference,false);
+    assert.deepEqual(portrait.settings.edit_reference_images,[snapshots.get(original.source).flow.image]);
+    assert.equal(portrait.settings.positive,`Draw character's portrait closeup.
+The head is facing straight ahead.
+The head is not tilted.
+Portrait view, showing the shoulders.
+Upscale image.`);
+    assert.equal(portrait.inference_size.width,portrait.inference_size.height);
+    assert.ok(await posePanel.locator("#pose-frame img").isVisible());
+    assert.ok(await page.evaluate(()=>studio.$("#pose-frame img").src===studio.media.portrait.image));
+    const savedPortrait = await page.evaluate(()=>studio.state.refs.portrait);
+    holdPose = Promise.withResolvers();
+    const pendingPose = page.waitForRequest(request=>request.url().endsWith("/unicanvas/draw"));
+    await click("Regenerate portrait");
+    await pendingPose;
+    await click("Stop");
+    holdPose.resolve();
+    holdPose = null;
+    await idle();
+    assert.equal(await page.evaluate(()=>studio.state.refs.portrait),savedPortrait);
     await click("Head layers");
     await idle();
     assert.equal(analyzed.length,0);
@@ -316,7 +396,7 @@ try{
     assert.equal(await page.locator(".composite img[hidden]").count(),2);
     await capture("result",1550,1000,1.1);
     await click("Zoom in");
-    assert.equal(await page.locator(".tools output").textContent(),"125%");
+    assert.equal(await graphEditor.locator("#left .tools output").textContent(),"125%");
     await click("Fit to view");
     const stage=await page.locator("#stage").boundingBox();
     await page.mouse.move(stage.x+100,stage.y+100);await page.mouse.down();
@@ -385,19 +465,35 @@ try{
     await page.evaluate(async () => {
         const {app} = await import("/scripts/app.js");
         const ext = app.extensions.find(e => e.name === "VNCCS.Flow");
-        app.extensionManager = {registerSidebarTab(t){ window.tab = t; }};
+        window.flowSetting = ext.settings.find(s => s.id==="VNCCS.Flow.StandaloneSidebar");
+        app.extensionManager = {
+            setting:{get:()=>false},
+            registerSidebarTab(t){
+                if(window.tab) throw Error("Flow registered twice");
+                window.tab = t;
+            },
+            unregisterSidebarTab(id){
+                if(id!==tab.id) throw Error("Wrong sidebar removed");
+                window.tab = null;
+            },
+        };
         ext.setup();
+        if(window.tab) throw Error("Ignored disabled setting");
+        app.extensionManager.setting.get=()=>undefined;
+        ext.setup();
+        flowSetting.onChange(true);
         const style = document.createElement("style");
         style.textContent = `
         :root{--base-background:#171719;--interface-panel-surface:#252527;--secondary-background:#333336;
         --base-foreground:#eee;--interface-stroke:#454547;--muted-foreground:#b6b6bb;
         --p-primary-color:#74abf8;--primary-background:#2563cc;--primary-fg:white;--content-hover-bg:#394960}
         .side-tool-bar-container{position:fixed!important;inset:0 auto 0 0;width:52px;background:#222}
-        #railButton{color:#fff;background:#393939;width:100%;height:42px;border:none}
+        #railButton{color:#fff;background:#393939;width:100%;height:56px;border:none;display:grid;place-items:center;font-size:12px}
+        #railButton i{font-size:18px}
         .bottom-panel{position:fixed!important;inset:auto 0 0 52px;height:24px;background:#292929}
         `;
         document.head.append(style);
-        document.body.insertAdjacentHTML("beforeend", `<nav class="side-tool-bar-container"><button id="railButton" data-testid="${tab.id}-tab-button">Flow</button></nav>
+        document.body.insertAdjacentHTML("beforeend", `<nav class="side-tool-bar-container"><button id="railButton" data-testid="${tab.id}-tab-button"><i class="${tab.icon}"></i>${tab.title}</button></nav>
             <div class="side-bar-panel"><div id="sideMount"></div></div><div class="bottom-panel"></div>`);
         host.classList.add("graph-canvas-panel");
     });
@@ -408,6 +504,17 @@ try{
         for (let i=0; i<50 && !socket; i++) await page.waitForTimeout(40);
         assert.ok(socket);
     };
+    await ready();
+    assert.equal(await page.locator("#railButton").textContent(),"Flow");
+    assert.match(await page.locator("#railButton i").evaluate(el=>getComputedStyle(el,"::before").maskImage),/image\/svg/);
+    assert.equal(await standalone.locator(".brand").count(),0);
+    assert.doesNotMatch(await standalone.locator(".workspace").innerText(),/Character Creator/);
+    await page.evaluate(()=>flowSetting.onChange(false));
+    assert.equal(await page.evaluate(()=>window.tab),null);
+    await standalone.waitFor({state:"detached"});
+    socket=null;
+    await page.evaluate(()=>flowSetting.onChange(true));
+    await openSidebar();
     await ready();
     const send = async (tool, args, session) => {
         const {promise,resolve,reject} = Promise.withResolvers();
@@ -441,8 +548,44 @@ try{
         console.log(name,width,height);
     };
     await checkScreen("sidebar-empty",1366,768);
-    await standalone.getByRole("button",{name:"Create",exact:true}).click();
+    const switchSource = async name => {
+        const previous = fileDialogs;
+        await standalone.getByRole("button",{name,exact:true}).click();
+        assert.equal(fileDialogs,previous);
+        if (name==="Upload") {
+            const chooser = page.waitForEvent("filechooser");
+            await standalone.getByRole("button",{name:"Upload character"}).click();
+            await (await chooser).setFiles([]);
+            assert.equal(fileDialogs,previous+1);
+        }
+    };
+    for (const [width,height] of [[1366,768],[3440,1440],[390,844]]) {
+        await page.setViewportSize({width,height});
+        const initial = await sourceControls(standalone);
+        assert.equal(initial.length,4);
+        for (const source of ["Upload","Create","VNCCS"]) {
+            await switchSource(source);
+            assert.deepEqual(await sourceControls(standalone),initial,source+" moved the controls at "+width);
+        }
+    }
+    await switchSource("Create");
     await checkScreen("sidebar-create",390,844);
+    await checkScreen("sidebar-create-wide",3440,1440);
+    const wide = await standalone.locator("#left").boundingBox();
+    assert.ok(wide.width<wide.height*.8 && wide.width<3440/3);
+    await checkScreen("sidebar-create-wider",3840,1440);
+    assert.equal((await standalone.locator("#left").boundingBox()).width,wide.width);
+    await standalone.getByRole("button",{name:"Male",exact:true}).click();
+    const active = await standalone.locator(".vnccs-creator-segmented-btn.is-active,.vnccs-creator-tab.is-active")
+        .evaluateAll(async items=>{
+            await Promise.all(items.flatMap(el=>el.getAnimations().map(animation=>animation.finished)));
+            return items.map(el=>{
+                const css=getComputedStyle(el);
+                return [css.backgroundColor,css.boxShadow,getComputedStyle(el.parentElement,"::before").content];
+            });
+        });
+    assert.equal(active.length,3);
+    for (const style of active) assert.deepEqual(style,["rgb(57, 73, 96)","none","none"]);
     await checkScreen("sidebar-desktop",1440,900);
     await checkScreen("sidebar-compact",1024,600);
     await checkScreen("sidebar-small",320,568);
@@ -487,6 +630,34 @@ try{
         assert.equal(result.error,false,result.status);
         return result;
     };
+    const changeStage = name => standalone.locator("nav").getByRole("button",{name,exact:true}).click();
+    await changeStage("A-pose");
+    await standalone.locator("#pose-switch").getByRole("button",{name:"Pose guide"}).click();
+    await checkScreen("sidebar-full",1600,950);
+    const panel = standalone.locator("#pose-panel");
+    const fullPanel = await panel.boundingBox();
+    await changeStage("Portrait");
+    assert.equal(await panel.getByRole("button",{name:"Pose guide"}).count(),0);
+    await checkScreen("sidebar-portrait",1600,950);
+    assert.deepEqual(await panel.boundingBox(),fullPanel);
+    for (const [width,height] of [[320,568],[390,844],[812,375],[1024,600],[3440,1440]]) {
+        await page.setViewportSize({width,height});
+        await page.waitForTimeout(80);
+        const overflow = await standalone.evaluate(el=>[...el.shadowRoot.querySelectorAll(
+            "main,.bar,#pose-panel,.pose-layout,#content,.actions"
+        )].filter(item=>item.scrollWidth>item.clientWidth+1).map(item=>item.id||item.className));
+        assert.deepEqual(overflow,[],String(width));
+        for (const control of [standalone.locator("#content select").first(),standalone.locator("#content input[type=number]").last(),
+            standalone.getByRole("button",{name:"Toggle random seed"}),
+            standalone.getByRole("button",{name:"Regenerate portrait"})]) {
+            await control.scrollIntoViewIfNeeded();
+            assert.ok(await control.evaluate(el=>{
+                const r = el.getBoundingClientRect();
+                return el.getRootNode().elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest("button,select,input")===el;
+            }),"Obscured control at "+width);
+        }
+    }
+    await changeStage("Result");
     const current = await inspect();
     assert.equal(current.complete,true);
     await checkScreen("sidebar-result",2560,1080);

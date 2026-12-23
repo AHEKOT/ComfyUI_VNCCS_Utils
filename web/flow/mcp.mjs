@@ -1,4 +1,4 @@
-import { mingProfile } from "./studio.mjs?v=20261212-sidebar";
+import { mingProfile } from "./studio.mjs?v=20261212-pose-panels";
 import { surface } from "./layers.mjs?v=20261212-neck";
 import { uc } from "./runtime.mjs?v=20261212-flow-guide";
 
@@ -7,7 +7,7 @@ function inspect(w) {
     const layers = {};
     for (const [key, value] of Object.entries(w.media)) {
         if (Array.isArray(value) && key !== "frames")
-            layers[key] = value.map(({ name, rect, role }) => ({ name, rect, role }));
+            layers[key] = value.map(({ name, rect, role, clipped }) => ({ name, rect, role, clipped }));
     }
     return { revision: w._mcpRevision, name: w.state.name, running: !!w.job, status: info.textContent,
         error: info.classList.contains("error"), refs: w.state.refs, models: w.state.mingModels,

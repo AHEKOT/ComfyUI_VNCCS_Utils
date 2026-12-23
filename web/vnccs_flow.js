@@ -1,12 +1,36 @@
 import { app } from "../../scripts/app.js";
-import { FlowStudio } from "./flow/studio.mjs?v=20261212-sidebar";
-import { registerFlowSidebar } from "./flow/standalone.mjs?v=20261212-sidebar";
+import { FlowStudio } from "./flow/studio.mjs?v=20261212-pose-panels";
+import { registerFlowSidebar } from "./flow/standalone.mjs?v=20261212-pose-panels";
 
 const minimum = [1020, 900];
+const sidebarId = "VNCCS.Flow.StandaloneSidebar";
+let removeSidebar;
+
+function syncSidebar(enabled) {
+    if (enabled) {
+        removeSidebar ??= registerFlowSidebar(app.extensionManager, FlowStudio);
+    } else {
+        removeSidebar?.();
+        removeSidebar = null;
+    }
+}
 
 app.registerExtension({
     name: "VNCCS.Flow",
-    setup() { registerFlowSidebar(app.extensionManager, FlowStudio); },
+    settings: [{
+        id: sidebarId,
+        category: ["VNCCS", "Flow", "Standalone sidebar"],
+        name: "Show the standalone Flow sidebar tab",
+        tooltip: "Open Flow from the ComfyUI sidebar without adding a node.",
+        type: "boolean",
+        defaultValue: true,
+        onChange: syncSidebar,
+    }],
+    setup() {
+        const enabled = app.extensionManager?.setting?.get?.(sidebarId)
+            ?? app.ui?.settings?.getSettingValue?.(sidebarId, true);
+        syncSidebar(enabled !== false);
+    },
     beforeRegisterNodeDef(type, data) {
         if (data.name !== "VNCCS_Flow") return;
         const proto = type.prototype;

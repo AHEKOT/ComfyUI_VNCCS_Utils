@@ -1,4 +1,8 @@
 const paths={
+dice:'M7.5 4h9A3.5 3.5 0 0 1 20 7.5v9a3.5 3.5 0 0 1-3.5 3.5h-9A3.5 3.5 0 0 1 4 16.5v-9A3.5 3.5 0 0 1 7.5 4ZM8.5 8.5h.01M15.5 8.5h.01M12 12h.01M8.5 15.5h.01M15.5 15.5h.01',
+image:'M3 4h18v16H3zM3 16l6-6 4 4 2-2 6 6M17 8a1 1 0 1 0-2 0 1 1 0 1 0 2 0',
+reset:'M3 4v6h6M4 10a8 8 0 1 1 1 7',
+sliders:'M3 6h3m4 0h11M3 12h11m4 0h3M3 18h5m4 0h9M6 6a2 2 0 1 1 4 0 2 2 0 1 1-4 0M14 12a2 2 0 1 1 4 0 2 2 0 1 1-4 0M8 18a2 2 0 1 1 4 0 2 2 0 1 1-4 0',
 user:'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M4 21v-2q0-5 8-5t8 5v2',
 pose:'M14 4a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M12 7v6L8 22M12 13l4 9M4 13l6-5h4l6 5',
 portrait:'M3 8V3h5m8 0h5v5M3 16v5h5m8 0h5v-5 M15 9a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M7 18q0-4 5-4t5 4',
@@ -36,15 +40,11 @@ svg{width:18px;height:18px;vertical-align:middle;flex:none}
 .primary{background:var(--flow-accent);color:#1a0f1d;border:0;height:41px;font-weight:700;padding:0 22px;font-size:14px}
 .primary:hover{background:var(--flow-accent);filter:brightness(1.09)}
 
-header,footer,.bar,.brand,.info,.actions,.meta,.tools,.row{display:flex;align-items:center}
+header,footer,.bar,.info,.actions,.meta,.tools,.row{display:flex;align-items:center}
 header,footer{padding:0 24px;flex:none;gap:20px;background:#12101a}
-header{height:62px;border-bottom:1px solid var(--line);display:grid;grid-template-columns:1fr auto 1fr}
-
-.brand{gap:11px}
-.brand svg{width:38px;height:38px}
-.brand b{display:block;font-size:19px;letter-spacing:-.55px}
-.brand small{font-size:10px;font-weight:750;letter-spacing:2.1px;color:var(--pink)}
-
+header{height:62px;border-bottom:1px solid var(--line);justify-content:center}
+header>.butterfly{position:absolute;left:24px;width:38px;height:38px;pointer-events:none}
+:host(.vnccs-flow-standalone) header>.butterfly{display:none}
 nav{display:flex;align-items:stretch;align-self:stretch;gap:13px}
 nav button{padding:0 9px;height:100%;position:relative;background:none;color:#aaa6ba;border:0;border-radius:0;gap:7px;font-size:13px}
 nav button:hover{background:#ffffff06;color:white}
@@ -52,7 +52,13 @@ nav button:hover{background:#ffffff06;color:white}
 nav button.on{color:var(--pink);background:linear-gradient(transparent,#ff8fa310)}
 nav button.on:after{content:'';position:absolute;bottom:0;left:2px;right:2px;height:3px;background:var(--flow-accent);border-radius:4px}
 
-main{display:grid;grid-template-columns:minmax(0,36.8fr) minmax(0,63.2fr);gap:14px;padding:16px;min-height:0;flex:1}
+/* Frame the full figure from the available height. Changing sources or
+   loading a different image must not move the controls under the pointer. */
+main{
+    --preview-width:clamp(320px,calc((100cqh - 208px) * .66),35%);
+    display:grid;grid-template-columns:var(--preview-width) minmax(0,1fr);
+    gap:14px;padding:16px;min-height:0;flex:1;
+}
 
 .panel{background:var(--panel);border-radius:13px;overflow:hidden;border:1px solid #ffbac626;display:flex;flex-direction:column;min-height:0}
 
@@ -105,6 +111,11 @@ p{font-size:13px;line-height:1.55;color:var(--muted)}
 
 .row{gap:14px}
 .block{display:grid;gap:7px;flex:1;font-size:12px;color:#c4bfd3;min-width:0}
+.seed-row{display:grid;grid-template-columns:minmax(0,1fr) 42px;gap:6px;min-width:0}
+.seed-row input{font-variant-numeric:tabular-nums}
+.seed-row .seed-dice{height:auto;padding:0}
+.seed-dice svg{width:17px;height:17px;stroke-width:2.2}
+.seed-row .seed-dice.active{border-color:var(--pink);background:color-mix(in srgb,var(--pink) 18%,var(--panel));color:var(--pink)}
 .ming-models{position:relative;min-width:0}
 .ming-models [role=button]{cursor:pointer}
 .ming-models [role=button]:focus-visible{outline:2px solid var(--pink);outline-offset:-2px}
@@ -127,9 +138,6 @@ textarea{resize:none;line-height:1.45;min-height:67px}
 
 
 .chosen{border-color:var(--pink);box-shadow:0 0 0 1px var(--pink) inset;color:var(--pink);background:#392637}
-
-.sample{flex:1;position:relative;display:grid;place-items:center;overflow:hidden;min-height:190px;border:1px solid var(--line);border-radius:10px;height:100%}
-.sample img{position:absolute;width:100%;height:95%;object-fit:contain}
 
 .analysis-group{display:grid;grid-template-columns:104px minmax(0,1fr);align-items:center;gap:16px;padding:12px;border:1px solid var(--line);border-radius:10px;background:#1a1826;overflow-wrap:anywhere}
 .analysis-group .art{position:relative;display:grid;place-items:center;overflow:hidden;height:104px;border-radius:7px}
@@ -162,8 +170,6 @@ summary>svg:first-child{color:var(--muted);width:15px}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}
 }
 
-@container (min-width:981px){main.final{grid-template-columns:minmax(0,1.5fr) minmax(370px,1fr)}
-}
 
 
 [hidden]{display:none!important}
@@ -177,7 +183,7 @@ summary>svg:first-child{color:var(--muted);width:15px}
 .actions{flex:none}
 #progress{position:absolute;left:0;right:0;bottom:60px;pointer-events:none;height:3px;background:var(--flow-accent);transform-origin:left;transition:transform .18s}
 .row button{flex-shrink:0}
-#content{position:relative;overscroll-behavior:contain}
+#content{position:relative;overscroll-behavior:contain;scrollbar-gutter:stable}
 .board{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr));gap:10px;padding:14px;min-height:100%}
 .board.flat{grid-template-columns:repeat(var(--columns,1),minmax(0,1fr));grid-auto-rows:minmax(160px,1fr);height:100%}
 .column{min-width:0;display:flex;flex-direction:column;gap:9px}
@@ -197,10 +203,100 @@ summary strong,.sub span,.prompt label{overflow-wrap:anywhere}
  header,footer{padding:0 12px;gap:8px}nav{gap:2px}nav button{gap:5px;padding:0 7px}
  .bar{padding:0 12px}.wrap{padding:12px;gap:10px}.row{gap:8px}
 }
-main.upload{grid-template-columns:minmax(0,1fr) max(400px,26%)}
 main.upload .wrap p{overflow-wrap:anywhere}
-.pose-layout{height:100%;grid-template-rows:minmax(190px,1fr) repeat(4,auto);gap:18px}
-.pose-layout>.row:first-child{min-height:0}
+main.upload .upload-character{justify-self:start}
+#pose-panel,.frame-info{display:none}
+main.posing{
+    grid-template-columns:clamp(255px,62cqh,31%) minmax(0,1fr) clamp(310px,22cqw,410px);
+    grid-template-rows:minmax(0,1fr);gap:8px;padding:8px;
+}
+.posing .panel{min-width:0}
+.posing .bar{height:47px;padding:0 12px;gap:5px}
+.posing #pose-panel{display:flex}
+.posing .frame-info{
+    display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--line);
+    padding:0 13px;height:36px;flex:none;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;
+}
+.frame-info span{display:flex;align-items:center;gap:6px}
+.frame-info svg{width:15px;height:15px}
+#pose-switch{display:flex;gap:2px;background:var(--bg);border-radius:6px;padding:3px}
+#pose-switch button{border:none;background:transparent;color:var(--muted);padding:0 10px;height:27px;font-size:12px;gap:6px}
+#pose-switch button[aria-pressed=true],#pose-switch button:enabled:hover{
+    color:var(--text);background:var(--flow-selected,var(--surface));border-radius:4px;
+}
+#pose-switch button[aria-pressed=true] svg{color:var(--pink)}
+#pose-stage{display:grid;place-items:center;position:relative;flex:1;min-height:0;container-type:size;touch-action:none;overflow:hidden;cursor:grab;
+    background:radial-gradient(circle,color-mix(in srgb,var(--text) 9%,transparent) 1px,transparent 1px) 50% 50%/16px 16px var(--bg)}
+#pose-stage:active{cursor:grabbing}
+#pose-frame{position:absolute;width:min(87cqw,49.5cqh);aspect-ratio:9/16;pointer-events:none;outline:1px solid var(--line);
+    background:var(--surface);box-shadow:0 4px 26px #0003}
+.portrait #pose-frame{width:min(87cqw,87cqh);aspect-ratio:1}
+#pose-frame img{width:100%;height:100%;position:absolute;inset:0;object-fit:contain}
+.posing #content{scrollbar-gutter:auto}
+.posing .pose-layout{padding:18px;gap:16px}
+.posing .pose-layout :is(select,input[type=number]){height:36px;font-size:13px;padding:0 9px;text-overflow:ellipsis}
+.posing .pose-layout select{padding-right:20px}
+.posing .pose-layout .row{flex-wrap:nowrap;gap:12px}
+.posing .pose-layout .row .block{min-width:0}
+.posing .pose-layout h3{border-top:1px solid var(--line);padding-top:18px;font-size:13px}
+#right .pose-layout .vnccs-creator-resolution-value{color:var(--pink)}
+.pose-layout .vnccs-creator-resolution-head .vnccs-creator-label{font:inherit;letter-spacing:normal;text-transform:none}
+.posing .vnccs-creator-resolution-head{font-size:12px;color:var(--muted)}
+.pose-dimensions{display:flex;align-items:center;gap:13px;background:var(--surface);border:1px solid var(--line);
+    border-radius:var(--radius,7px);padding:11px 15px;font-size:13px;font-variant-numeric:tabular-nums}
+.pose-dimensions:before{content:"";width:16px;height:28px;outline:1px solid var(--pink);border-radius:1px;
+    background:color-mix(in srgb,var(--pink) 20%,transparent)}
+.portrait + #right .pose-dimensions:before{width:24px;height:24px}
+.pose-dimensions small{display:block;margin-top:3px;color:var(--muted);font-size:12px}
+.pose-dimensions span{margin-left:auto}
+.posing footer{height:auto;min-height:0;position:relative;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:14px}
+.posing .info:empty{display:none}
+.posing .actions{display:flex;width:100%;margin:0;flex-direction:column;gap:7px;align-items:stretch}
+.posing .actions .primary{height:40px}
+.posing .actions .primary:only-child{flex-direction:row-reverse}
+.posing #progress{top:0;bottom:auto}
+@container (max-width:1190px){
+    main.posing{grid-template-columns:25% minmax(0,1fr) 290px}
+    .posing .bar{padding:0 8px}
+    .posing .tools button{padding:0 4px}
+    .posing .tools .sep{margin:0 3px}
+    .posing #title svg{display:none}
+    .posing .pose-layout{padding:14px;gap:14px}
+    #pose-switch button{padding:0 6px}
+}
+@container (max-width:990px){
+    main.posing{grid-template-columns:minmax(0,1fr) 290px;grid-template-rows:minmax(0,1fr) clamp(92px,21cqh,200px)}
+    .posing #pose-panel{grid-area:1/1}
+    .posing #left{grid-area:2/1;flex-direction:row-reverse}
+    .posing #left .bar{height:auto;min-width:0;flex:1;flex-direction:column;align-items:start;justify-content:center;gap:8px;border:none;padding:10px}
+    .posing #stage{flex:0 0 40%}
+    .posing #left .frame-info{display:none}
+    .posing #right{grid-area:1/2/3/3}
+}
+@container (max-width:810px){
+    main.posing{grid-template-columns:minmax(0,1fr) 264px;gap:4px;padding:4px}
+    #pose-switch svg,.posing .tools .sep{display:none}
+    .posing .tools button{padding:0 2px}
+    .posing .tools output{min-width:38px;font-size:11px}
+    .posing .pose-layout{padding:12px;gap:12px}
+    .pose-dimensions{padding:9px 10px;font-size:12px}
+    .posing .pose-layout select{font-size:12px}
+}
+@container (max-width:650px){
+    main.posing{grid-template-columns:minmax(0,1fr);grid-template-rows:max(335px,60cqh) 136px max-content;
+        overflow:auto;overscroll-behavior:contain;gap:6px;padding:6px}
+    .posing #right{grid-area:3/1;min-height:max-content}
+    .posing #content{flex:none;overflow:visible}
+    .posing .bar{height:42px;padding:0 6px}
+    .posing .frame-info{height:30px;padding:0 9px}
+    .posing #pose-panel .bar{container-type:inline-size}
+    .posing #pose-panel .tools{gap:0}
+    #pose-switch button{padding:0 5px}
+}
+@container (max-width:290px){
+    #pose-switch button{font-size:11px;padding:0 3px}
+    #pose-panel .tools svg{width:14px;height:14px}
+}
 .sprites{display:grid;position:relative;grid-template-columns:repeat(auto-fill,minmax(142px,1fr));gap:12px}
 .sprite{height:232px;border-width:2px;padding:6px}
 .sprite img{width:100%;height:100%;object-fit:contain}
@@ -211,6 +307,11 @@ main.upload .wrap p{overflow-wrap:anywhere}
 .creator-controls{min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#464056 transparent}
 .creator-controls .vnccs-creator-col{height:auto;overflow:visible}
 .creator-controls .clothes{margin-top:14px}
+@container (min-width:1600px){
+ .creator-layout{grid-template-columns:repeat(3,minmax(0,1fr))}
+ .creator-controls{display:contents}
+ .creator-controls .vnccs-creator-col{margin:0;overflow:auto;scrollbar-width:thin}
+}
 .attributes .vnccs-creator-slider-container{height:34px}
 .attributes>*,.generation>*{flex:none}
 .fallback :is(.vnccs-creator-tab-row,.vnccs-creator-segmented-field,.vnccs-creator-slider-container){display:flex;gap:6px}
@@ -253,10 +354,15 @@ input[type=range]{width:100%;margin:0;padding:0;height:22px;cursor:pointer;accen
 .vnccs-style-gallery .vnccs-style-size-slider{width:180px}
 </style>
 <div class="workspace vnccs-creator-container"><header>
-<div class="brand"><svg viewBox="0 0 40 40" fill="none"><defs><linearGradient id="g" x1="0" x2=".6" y1="0" y2="1"><stop stop-color="#ffb28e"/><stop offset=".47" stop-color="#ff90ae"/><stop offset="1" stop-color="#b299f3"/></linearGradient><g id="wing" fill="url(#g)"><path d="M18.9 19Q14 7 1 4Q1 22 18.9 22Z"/><path d="M18.9 24Q6 20 4 30L12 28 11 36Q17 34 18.9 24Z"/></g></defs><use href="#wing"/><use href="#wing" transform="translate(40 0) scale(-1 1)"/><path d="M15 5 Q20 9 20 17 Q20 9 25 5" stroke="#ffb3bb" stroke-width="1.4"/></svg><div><small>VNCCS</small><b>Flow</b></div></div>
+<svg class="butterfly" aria-hidden="true" viewBox="0 0 40 40" fill="none"><defs><linearGradient id="g" x1="0" x2=".6" y1="0" y2="1"><stop stop-color="#ffb28e"/><stop offset=".47" stop-color="#ff90ae"/><stop offset="1" stop-color="#b299f3"/></linearGradient><g id="wing" fill="url(#g)"><path d="M18.9 19Q14 7 1 4Q1 22 18.9 22Z"/><path d="M18.9 24Q6 20 4 30L12 28 11 36Q17 34 18.9 24Z"/></g></defs><use href="#wing"/><use href="#wing" transform="translate(40 0) scale(-1 1)"/><path d="M15 5 Q20 9 20 17 Q20 9 25 5" stroke="#ffb3bb" stroke-width="1.4"/></svg>
 <nav></nav>
 </header>
-<main><section id="left" class="panel"><div class="bar"><h2 id="title"></h2><div class="tools"></div></div><div id="stage"><p id="empty">Choose, upload or create a character.</p><div id="view"></div></div></section>
+<main><section id="left" class="panel"><div class="bar"><h2 id="title"></h2><div class="tools"></div></div><div id="stage"><p id="empty">Choose, upload or create a character.</p><div id="view"></div></div>
+<div class="frame-info"><span>${icon('user')} Character</span><span id="source-size"></span></div></section>
+<section id="pose-panel" class="panel">
+<div class="bar"><div id="pose-switch"></div><div class="tools"></div></div>
+<div id="pose-stage"><div id="pose-frame"><img draggable="false" alt=""></div></div>
+<div class="frame-info"><span id="frame-label"></span><span id="frame-size"></span></div></section>
 <section id="right" class="panel"><div class="bar" id="heading"></div><div id="content"></div></section></main>
 <footer><div class="info" role="status"></div><div class="actions"></div></footer><div id="progress" hidden></div><slot name="wizard"></slot>
 </div>`;

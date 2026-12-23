@@ -4,7 +4,7 @@ import { UniCanvasPoseEditor } from "../unicanvas/pose.mjs?v=1796980200000";
 import { decompositionAssets, decompositionRequest, missingDecompositionAssets,
     resolveDecompositionSelection } from "../unicanvas/decompose.mjs";
 import { extractParts, fitImage, surface } from "./layers.mjs?v=20261212-guide";
-import { poseInput } from "./pose.mjs?v=20261212-tachie";
+import { poseInput } from "./pose.mjs?v=20261216-portrait";
 
 export const uc = UniCanvasWidget.prototype;
 export const modes = { qi2: "Qwen Image 2.1", illustrious: "Illustrious", anima: "Anima" };
@@ -183,15 +183,21 @@ export function sizes(profile) {
     return [{ width: 9 * unit, height: 16 * unit }, { width: side, height: side }];
 }
 
-export async function draw(catalog, mode, profile, prompt, job, capture, reference) {
-    if (capture && mode !== "qi2") throw new Error("Pose Studio requires Qwen Image 2.1.");
+export async function draw(catalog, mode, profile, prompt, job, { capture, reference, size } = {}) {
+    if (reference && mode !== "qi2") throw new Error("Reference editing requires Qwen Image 2.1.");
     await ensureAssets(catalog, mode, profile, job);
-    const { width, height } = capture || sizes(profile)[0];
+    const { width, height } = size || sizes(profile)[0];
     const pose = capture ? await poseInput(capture, reference, uc.loadImage) : null;
+    const settings = renderSettings(mode, profile, pose ? pose.positive : prompt);
+    if (reference && !pose) {
+        // The empty canvas sets the output size. Only the original sprite goes to Qwen.
+        settings.edit_use_layers_as_reference = false;
+        settings.edit_reference_images = [reference];
+    }
     const result = await job.run("Rendering with " + modes[mode], id => request("unicanvas/draw", {
-        debug_id: id, mode: pose ? "img2img" : "txt2img", source_empty: !pose,
+        debug_id: id, mode: reference ? "img2img" : "txt2img", source_empty: !pose,
         ...(pose ? { pose_edit: pose.pose_edit } : { image: surface(width, height).toDataURL() }),
-        settings: renderSettings(mode, profile, pose ? pose.positive : prompt),
+        settings,
         inference_size: { width, height }, output_size: { width, height },
     }, job.signal));
     const image = await uc.loadImage(api.apiURL("/view?" + new URLSearchParams(result.image)));

@@ -758,7 +758,8 @@ test("flatten refuses to clip native pixels outside the backing canvas", () => {
 
 test("unchanged sidebar selection does not force repeated standalone paints", () => {
   const modes = readFileSync(new URL("../web/unicanvas/modes.mjs", import.meta.url), "utf8");
-  const setActive = modes.slice(modes.indexOf("  const setActive = (next) => {"), modes.indexOf("  const teardown = () => {", modes.indexOf("  const setActive = (next) => {")));
+  const setActive = modes.match(/^  const setActive = \(next\) => \{[\s\S]*?^  \};/m)?.[0];
+  assert.ok(setActive, "standalone workspace selection handler is present");
   let paints = 0;
   const select = vm.runInNewContext(`let active = false; ${setActive}; setActive`, { syncStandaloneChrome: () => paints++ });
   select(true);

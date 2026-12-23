@@ -147,16 +147,92 @@ export async function upperBody(parent, guide, load) {
 
 export const faceBase = "Head (Source Base)";
 
-export function portraitParts(head, details) {
+export function hairSlot(name) {
+    if (/\b(?:back|rear) hair\b/i.test(name)) return "Back Hair";
+    if (/\b(?:front hair|bangs|fringe)\b/i.test(name)) return "Front Hair";
+}
+
+// Work in the original portrait frame. A tightly cropped layer always touches
+// its own border. Require a solid run continuing inward, not a stray alpha halo.
+export function hairTouchesFrame({ data, width, height }, rect, frame) {
+    const sx = width / rect.width, sy = height / rect.height;
+    function crosses(gap, length, depth, start, along, inward) {
+        const margin = Math.max(1, Math.round(depth * 0.005));
+        if (gap > margin) return false;
+        const run = Math.max(3, Math.ceil(length * 0.004));
+        for (let d = 0; d <= margin - gap && d + 3 < depth; d++) {
+            let count = 0;
+            for (let i = 0; i < length; i++) {
+                const p = start + d * inward + i * along;
+                if (data[4 * p + 3] >= 96 && data[4 * (p + 3 * inward) + 3] >= 96) {
+                    if (++count >= run) return true;
+                } else count = 0;
+            }
+        }
+        return false;
+    }
+    return crosses(Math.round(rect.y * sy), width, height, 0, 1, width) ||
+        crosses(Math.round((frame.height - rect.y - rect.height) * sy), width, height, (height - 1) * width, 1, -width) ||
+        crosses(Math.round(rect.x * sx), height, width, 0, width, 1) ||
+        crosses(Math.round((frame.width - rect.x - rect.width) * sx), height, width, width - 1, width, -1);
+}
+
+export function checkHairMask(part, image, frame) {
+    if (!hairSlot(part.name) || !frame) return;
+    const ctx = surface(image.width, image.height).getContext("2d");
+    ctx.drawImage(image, 0, 0);
+    part.clipped = hairTouchesFrame(ctx.getImageData(0, 0, image.width, image.height), part.rect, frame);
+}
+
+// Resolve ownership after Head separation, when the actual masks are available.
+// Preserve Tachie's slot order. Standard may only have a composite head guide.
+export function planBodyHair(layers, head) {
+    const plan = layers.map(layer => ({ ...layer }));
+    for (const name of ["Front Hair", "Back Hair"]) {
+        const front = name === "Front Hair";
+        let slot = plan.find(p => hairSlot(p.name) === name);
+        const masks = head.filter(p => hairSlot(p.name) === name);
+        if (masks.length && !masks.some(p => p.clipped)) {
+            // A long style can still fit in a wider portrait.
+            if (slot?.role === "part") slot.role = "head";
+            continue;
+        }
+        // A manually excluded or empty hair slot has no mask to measure.
+        // In that case require positive evidence from the full-body inventory.
+        if (!masks.length && (!slot || slot.role === "discard")) continue;
+        const instruction = front
+            ? "Complete front hair from the crown through the bangs to the ends of all foreground locks, over the face and clothing."
+            : "Complete back hair from the crown behind the head and shoulders to the very tips, continuous behind the body.";
+        if (!slot) {
+            if (plan.length >= 16) throw new Error("Reserve a Body layer for " + name + " cropped in the portrait.");
+            slot = { name, description: instruction };
+            plan.splice(front ? plan.findIndex(p => p.role === "head") : plan.length - 1, 0, slot);
+        } else if (!slot.description.startsWith(instruction)) {
+            const caption = slot.role === "discard" ? "" : slot.description
+                .replace(/^Front hair and side locks above the collar, excluding fabric and collar\.\s*/i, "")
+                .replace(/,?\s*lengths below the shoulders only/i, "");
+            slot.description = (instruction + " " + caption).trim().slice(0, 1024);
+        }
+        slot.role = "part";
+        const composite = plan.find(p => p.role === "head" && /^head$/i.test(p.name));
+        const exclusion = "Exclude " + name.toLowerCase() + ".";
+        if (composite && !composite.description.includes(exclusion))
+            composite.description = composite.description.slice(0, 1023 - exclusion.length) + " " + exclusion;
+    }
+    return plan;
+}
+
+export function portraitParts(head, details, body = []) {
+    const replacements = new Set(body.filter(p => p.role === "part").map(p => hairSlot(p.name)).filter(Boolean));
     // The neck belongs to the full pose. Portrait exclusions must not affect registration either.
     return head.flatMap(p => p.name === faceBase && details?.length ? details : [p])
-        .filter(p => p.role !== "discard" && !/^neck\b/i.test(p.name));
+        .filter(p => p.role !== "discard" && !/^neck\b/i.test(p.name) && !replacements.has(hairSlot(p.name)));
 }
 
 export function assemble(body, head, children, size) {
     const guideIndex = body.findIndex(layer => layer.role === "head");
     const guide = body[guideIndex]?.rect;
-    head = portraitParts(head, children[guideIndex]);
+    head = portraitParts(head, children[guideIndex], body);
     if (!guide || !head.length) throw new Error("Missing alignment head or portrait layers.");
     const bounds = head.map(layer => layer.rect);
     const x = Math.min(...bounds.map(r => r.x)), y = Math.min(...bounds.map(r => r.y));

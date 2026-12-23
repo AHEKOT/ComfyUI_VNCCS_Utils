@@ -1,12 +1,14 @@
 import { standaloneWorkspace } from "../unicanvas/modes.mjs?v=1797092400000";
 import { STANDALONE_TOKENS, standaloneSelectStyles } from "../unicanvas/standalone_theme.mjs?v=1797092400000";
 import { attachVnccsMcp } from "../shared/mcp.mjs";
-import { flowCommand } from "./mcp.mjs?v=20261212-sidebar";
-import { theme } from "./standalone_theme.mjs?v=20261212-sidebar";
+import { flowCommand } from "./mcp.mjs?v=20261212-pose-panels";
+import { theme } from "./standalone_theme.mjs?v=20261212-pose-panels";
 
 const tabId = "vnccs-flow-standalone";
 const iconClass = "vnccs-flow-sidebar-icon";
 const bodyClass = "vnccs-flow-standalone-mode";
+
+const butterfly = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="none"><defs><g id="wing" fill="black"><path d="M18.9 19Q14 7 1 4Q1 22 18.9 22Z"/><path d="M18.9 24Q6 20 4 30L12 28 11 36Q17 34 18.9 24Z"/></g></defs><use href="#wing"/><use href="#wing" transform="translate(40 0) scale(-1 1)"/><path d="M15 5 Q20 9 20 17 Q20 9 25 5" stroke="black" stroke-width="1.4"/></svg>`;
 
 function createEditor(FlowStudio) {
     // Flow state contains references to the existing server pixel cache.
@@ -68,17 +70,30 @@ export function registerFlowSidebar(manager, FlowStudio) {
             studio.detachMcp = null;
         }
     });
+    const icon = document.createElement("style");
+    icon.textContent = `.${iconClass}::before {
+        content:""; display:block; width:1.15em; height:1.15em; background:currentColor;
+        mask:url("data:image/svg+xml,${encodeURIComponent(butterfly)}") center/contain no-repeat;
+    }`;
+    document.head.append(icon);
+    const destroy = () => {
+        workspace.unmount();
+        studio?.dispose();
+        studio?.container.remove();
+        studio = null;
+    };
     manager.registerSidebarTab({
-        id: tabId, title: "VNCCS Flow", tooltip: "VNCCS Flow",
-        icon: "pi pi-sitemap " + iconClass, type: "custom",
+        id: tabId, title: "Flow", tooltip: "Flow",
+        icon: iconClass, type: "custom",
         render(container) {
             studio ??= createEditor(FlowStudio);
             workspace.mount(container, studio);
         },
-        destroy() {
-            workspace.unmount();
-            studio?.dispose();
-            studio = null;
-        },
+        destroy,
     });
+    return () => {
+        destroy();
+        manager.unregisterSidebarTab?.(tabId);
+        icon.remove();
+    };
 }
