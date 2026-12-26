@@ -778,9 +778,20 @@ async function references(w, a) {
 }
 
 async function pose(w, a) {
-  const layer = layerById(w, a.layer_id, { writable: a.action !== "inspect" });
+  if (a.solution_id && !["prepare", "save"].includes(a.action)) throw new Error("Use prepare with solution_id.");
+  const advanced = ["list", "emotions", "status", "context", "measure", "solve", "prepare", "edit", "reset"].includes(a.action)
+    || a.solution_id || (["open", "inspect"].includes(a.action) && (a.geometry || a.include_preview || a.view || a.views
+      || a.picks || a.measure || a.clearance || a.edit || a.items || a.contacts || a.locks || a.rotations));
+  const revision = w._mcpRevision;
+  const api = advanced || ["open", "inspect"].includes(a.action) ? await import("./mcp_pose.mjs") : null;
+  if (a.action === "list") return api.poseList(w, a.offset);
+  if (a.action === "emotions") return api.poseEmotions(a.offset);
+  if (a.version && a.version !== String(w.canvasId ?? w.node.id)) throw new Error("Canvas changed. List poses again.");
+  if (a.id && a.layer_id && a.id !== a.layer_id) throw new Error("Pose layer IDs disagree.");
+  const layer = layerById(w, a.layer_id || a.id || a.items?.[0]?.id, { writable: !readActions.pose.includes(a.action) });
   if (layer.type !== "pose") throw new Error("Select a Pose Studio layer.");
   if (a.action === "open") {
+    assertEditable(w, revision, "pose");
     w.editPoseLayer(layer);
     await w.poseEditor?.ready;
     if (!w.poseEditor?.initialized) throw new Error("Pose Studio was unable to initialize.");
@@ -788,12 +799,19 @@ async function pose(w, a) {
   const editor = w.poseEditor;
   const studio = editor?.layer === layer ? editor.studio : null;
   const bones = studio?.viewer?.boneList || [];
-  if (a.action === "inspect" || a.action === "open") {
-    return { layer_id: layer.id, open: Boolean(studio && editor.visible),
-      character: layer.pose?.character?.source ?? null,
-      joints: bones.map(bone => ({ name: bone.name, rotation: [bone.rotation.x, bone.rotation.y, bone.rotation.z].map(v => v * 180 / Math.PI) })) };
-  }
+  if (a.action === "status") return api.poseStatus(w, layer, a.include_preview);
+  if (!advanced && (a.action === "inspect" || a.action === "open")) return api.poseInfo(editor, layer);
   if (!studio || !editor.visible) throw new Error("Open the pose editor first.");
+  if (advanced) {
+    const expected = a.action === "open" ? w._mcpRevision : a.revision ?? revision;
+    const check = () => {
+      assertEditable(w, expected, "pose");
+      if (w.poseEditor !== editor || editor.layer !== layer || editor.studio !== studio
+          || !w.layers.includes(layer)) throw new Error("Pose session changed.");
+    };
+    check();
+    return api.poseRequest(editor, a, check);
+  }
   if (a.action === "prompt") {
     if (typeof a.prompt !== "string" || !a.prompt.trim()) throw new Error("Provide a pose prompt.");
     const revision = w._mcpRevision;
@@ -860,7 +878,7 @@ const commands = {
 
 const readActions = {
   generation: ["status", "stop"], decompose_layers: ["status", "stop"], document: ["list"], edit_references: ["get"],
-  settings: ["get"], pose: ["inspect"], view: ["fit", "pan", "zoom"],
+  settings: ["get"], pose: ["list", "emotions", "inspect", "context", "measure", "status"], view: ["fit", "pan", "zoom"],
 };
 
 export async function executeUniCanvasMcp(w, tool, args = {}) {
@@ -879,7 +897,10 @@ export async function executeUniCanvasMcp(w, tool, args = {}) {
   if (w._mcpMutating) throw new Error("An agent edit is still running.");
   w._mcpMutating = true;
   try {
-    return { ...await action(w, args), revision: ++w._mcpRevision };
+    const result = await action(w, args);
+    // A solve owns the editor while awaiting PoseScript, but a preview never advances the document.
+    if (tool === "pose" && result.preview_only && args.action !== "open") return { ...result, revision: w._mcpRevision };
+    return { ...result, revision: ++w._mcpRevision };
   } finally {
     w._mcpMutating = false;
   }

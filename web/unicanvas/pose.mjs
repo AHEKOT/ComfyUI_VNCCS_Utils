@@ -835,6 +835,8 @@ export class UniCanvasPoseEditor {
         const previous = this.layer.pose.studio?.export || {};
         if (previous.view_width === params.view_width && previous.view_height === params.view_height) return;
         const rect = this.layer.pose.rect;
+        // A new layer inherits the bbox. Syncing its first pose is not a manual size edit.
+        if (Math.round(rect.width) === params.view_width && Math.round(rect.height) === params.view_height) return;
         const width = Math.max(64, Math.min(4096, Math.round(Number(params.view_width) || rect.width)));
         const height = Math.max(64, Math.min(4096, Math.round(Number(params.view_height) || rect.height)));
         if (rect.width === width && rect.height === height) return;
@@ -949,9 +951,11 @@ export class UniCanvasPoseEditor {
         const index = state.activeTab || 0;
         const posePrompt = state.pose_prompts?.[index] ?? state.poses?.[index]?.prompt ?? params.user_prompt ?? "";
         const userPrompt = [posePrompt, prompt].filter(Boolean).join("\n");
-        const positive = PoseStudioWidget.prototype.generatePromptFromLights.call(
+        const lightingPrompt = PoseStudioWidget.prototype.generatePromptFromLights.call(
             { exportParams: params }, state.lights || [], userPrompt,
         );
+        // The lighting template strips blank lines. Keep the VNCCS expression and tag paragraph intact.
+        const positive = [lightingPrompt, layer.pose.expression?.emotion].filter(Boolean).join("\n");
         const reference = image2.toDataURL("image/png");
         return {
             pose_edit: { image1: image1.toDataURL("image/png"), image2: reference },

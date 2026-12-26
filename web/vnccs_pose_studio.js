@@ -10,7 +10,7 @@ import {
     POSE_STUDIO_CAPTURE_FOV,
     PoseViewerCore,
     buildEquivalentPerspectiveProjectionFrame,
-} from "./pose_studio/core.js?v=20261207.3";
+} from "./pose_studio/core.js?v=20261226.1";
 import {
     cameraPromptToSkydomeRotation,
 } from "./camera_control/utils.mjs";
@@ -12103,7 +12103,7 @@ class PoseStudioWidget {
         }
     }
 
-    async generatePoseFromPrompt(prompt, { signal, assertTarget } = {}) {
+    async generatePoseFromPrompt(prompt, { signal, assertTarget, previewOnly = false } = {}) {
         const viewer = this.viewer;
         if (!viewer?.isInitialized()) throw new Error("Pose Studio is still loading.");
         const request = this._promptPoseRequest = (this._promptPoseRequest || 0) + 1;
@@ -12152,6 +12152,7 @@ class PoseStudioWidget {
         const pose = retargetPromptPose(viewer.THREE, rig, data.rotations, prompt.trim());
         pose.modelRotation = viewer.getPose().modelRotation;
         this.validateImportedPose(pose);
+        if (previewOnly) return pose;
         if (!this.isAnimationMode()) viewer.recordState();
         viewer.setPose(pose, true);
         viewer.updateIKEffectorPositions("all");

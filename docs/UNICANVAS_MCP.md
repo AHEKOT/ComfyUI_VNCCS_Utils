@@ -63,6 +63,18 @@ Each supplied reference can come from a raster `layer_id`, a `path` on the Comfy
 
 Replace the IDs, revision, and path with values from your editor and host. **Use Layers** allows the working area to serve as a reference. Reference numbering depends on the family, the generation mode, and whether the working area is included. Use the `prompt_name` values returned by `get` after preparing the canvas and references. For a node with linked **VNCSS Config** references, pass `use_uploaded_references: true` to `unicanvas_generation` with `action: "start"` to use the MCP uploads for that run.
 
+## Pose a character from a reference
+
+Use `unicanvas_pose` on a standard editable Pose Studio layer. The current generation bbox defines the shot. Pose operations keep its position, dimensions and aspect ratio. Choose the character's appearance with `character` and match the gesture using the mannequin. Pose changes and image generation are separate operations.
+
+1. Use `list` or create a layer with `unicanvas_layer(action="add", layer_type="pose")`. Call `open`, then `character` with `reference` set to a raster layer ID object, host path object or uploaded image object.
+2. Request `context` with `geometry: true`. Compare the composite with the `scene` image, which omits the active pose layer. Use nearby people, furniture, the floor and perspective to judge the person's scale and position. Read the joints, fingertips and `pose_revision`. The canvas `revision` guards the outer request.
+3. Call `inspect` with `picks` in primary PNG pixels for surface anchors. Use `measure` with point pairs to get distances in model cm. Try `solve` with a local edit, a full rotation map or a PoseScript prompt. The primary PNG and extra views are temporary. `emotions` lists facial presets for the generation prompt.
+4. Check the composition before committing. On new layers the solver estimates where the silhouette fits from transparency and image detail. For precise placement supply `frame.region` in world coordinates. This can extend beyond the bbox for a close-up. Existing placements are preserved unless framing is requested. When `feedback.met` is true, send the returned `solution_id` to `prepare` with the same layer, session and revision. The solution expires after 15 minutes or a change to the pose or bbox. A response with `preview_only: true` leaves the layer unchanged.
+5. Verify `status` with `include_preview: true`. For a rendered person, keep the pose layer visible and active inside the generation area and use a compatible Edit model.
+
+See [pose controls and example requests](../skills/unicanvas-mcp/references/ai.md#review-one-pose-on-the-canvas) for IK, locks, contacts, camera fitting and corrections.
+
 ## Generate and place a result
 
 1. Use `unicanvas_view` with `action: "bbox"` to set the generation area. For a localized inpaint edit, keep the source layer visible, paint the intended edit on a mask layer, and preview the mask before starting.

@@ -27,7 +27,7 @@ registered in Codex as `mcp__unicanvas__unicanvas_paint`.
 | Generate an illustration, edit with a prompt, replace a region, or extend the image | `view(bbox)` as needed → `settings` / `edit_references` → `generation` |
 | Remove a background, match colors to the composition, or name a layer from its contents | `enhance_layer`. Use `sam` for interactive segmentation. |
 | Decompose an image into separate layers using a model | `decompose_layers` (Ming Image) |
-| Pose a character, set joint angles, or generate a pose from text | `pose` (Pose Studio and PoseScript). Use `generation` afterward if the user wants a rendered character image. |
+| Draw a person from a reference in a specific pose, adjust joints or use PoseScript | `pose` → [inspect, solve and prepare](references/ai.md#pose-studio-and-posescript). Use `generation` afterward for a rendered character image. |
 | Zoom, pan, fit the view, set generation bounds, or aim the panorama camera | `view` |
 | Load an existing PNG, JPEG, WebP, PSD, or panorama | `import`. For a model or character reference, use `edit_references` or `pose(character)`. |
 | Save PNG or PSD, manage canvas documents, or undo or redo an edit | `export`, `document`, or `history` |

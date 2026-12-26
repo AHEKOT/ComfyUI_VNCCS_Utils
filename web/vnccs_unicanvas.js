@@ -2,7 +2,7 @@
  * VNCCS UniCanvas - in-node infinite canvas for SDXL img2img/inpaint.
  */
 
-import { UniCanvasPoseEditor } from "./unicanvas/pose.mjs?v=1796980200000";
+import { UniCanvasPoseEditor } from "./unicanvas/pose.mjs?v=20261226.1";
 import { POSE_ICON, isImageLayer, serializePose, poseGenerationLayer, poseCharacterIssue, mergePoseCache } from "./unicanvas/pose_state.mjs?v=1796980200000";
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
@@ -12,8 +12,8 @@ import { installCustomSelects } from "./shared/custom_select.mjs?v=20261104-scal
 import { installUniCanvasInputTools } from "./unicanvas/input_tools.mjs?v=1796980200000";
 import { canvasRequest, installCanvasDocuments } from "./unicanvas/documents.mjs?v=1796980200000";
 import { installUniCanvasLayerTools, compositeBlendModeToPsd } from "./unicanvas/layer_tools.mjs?v=1796980200000";
-import { attachUniCanvasMcp } from "./unicanvas/mcp_editor.mjs?v=1796980200000";
-import { uniCanvasMcpSetting } from "./unicanvas/mcp_settings.mjs?v=1796980200000";
+import { attachUniCanvasMcp } from "./unicanvas/mcp_editor.mjs?v=20261226.1";
+import { uniCanvasMcpSetting } from "./unicanvas/mcp_settings.mjs?v=20261226.1";
 import { MODEL_MEMORY_ASSET_FIELDS, sharedModelMemory } from "./unicanvas/model_memory.mjs?v=1796980200000";
 import { installInferenceScaleEdit, inferenceScaleMegapixels, inferenceScaleFromMegapixels, INFERENCE_SCALE_MP_MIN, INFERENCE_SCALE_MP_MAX, INFERENCE_SCALE_MP_STEP } from "./unicanvas/scale_edit.mjs?v=1796980200000";
 import { buildRemoveBgSettings } from "./unicanvas/remove_bg.mjs?v=1796980200000";
@@ -2274,7 +2274,7 @@ class UniCanvasWidget {
   }
 
   poseEditKey(pose) {
-    return JSON.stringify([pose?.studio ?? null, pose?.viewport ?? null, pose?.rect ?? null, pose?.character ?? null]);
+    return JSON.stringify([pose?.studio ?? null, pose?.viewport ?? null, pose?.rect ?? null, pose?.character ?? null, pose?.expression ?? null]);
   }
 
   beginPoseEditSession(layer) {
@@ -7358,7 +7358,10 @@ class UniCanvasWidget {
       ctx.save();
       ctx.globalAlpha = type === "image" ? layer.opacity : 1;
       ctx.globalCompositeOperation = type === "image" ? (layer.blendMode || "source-over") : "source-over";
-      if (type === "image") {
+      if (type === "image" && layer === options.replaceLayer) {
+        // Composite a temporary pose (or the scene without it) in the real layer stack.
+        if (options.replacement) ctx.drawImage(options.replacement, 0, 0, out.width, out.height);
+      } else if (type === "image") {
         this.drawRasterLayerToWorldRect(ctx, layer, this.bbox, { x: 0, y: 0, width: out.width, height: out.height });
       } else {
         ctx.drawImage(

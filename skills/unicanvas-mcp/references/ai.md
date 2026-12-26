@@ -269,6 +269,11 @@ call for inpainting in the scene instead.
 
 ## Pose Studio and PoseScript
 
+For a person in a particular pose, inspect the user's reference and match the
+visible action, contact points, silhouette and camera. A character reference
+supplies appearance during generation. Set the mannequin separately. A single
+image leaves depth ambiguous. Review the hand and limb positions from an angle.
+
 - Choose a `pose` layer or create one with `layer(add, layer_type=pose)`.
   `pose(open, layer_id)` opens the live editor. `pose(inspect)` reports
   actual joint names and angles. Use `pose(prompt, prompt=…)` to make a
@@ -289,3 +294,104 @@ call for inpainting in the scene instead.
   the bbox. Then use native `generation` and review staging. A request
   to set the pose is satisfied by the pose edit itself. The MCP has no
   commands for the animation timeline or pose-library publishing.
+
+### Review one pose on the canvas
+
+1. Use `pose(list)` to find pose layers. Work on one open layer and the active
+   mannequin. Use `pose(context, geometry=true)` after binding the reference.
+   Read the primary PNG, `pose_revision`, `rotations`, `joints`, `tips`, `hands`,
+   `bounds` and `feedback`. Model positions use cm before character transforms.
+   +X points to the character's left, +Y up and +Z forward. Pixel coordinates
+   start at the top left of the primary PNG. Its `bounds` are the generation
+   bbox in world pixels. The native layer's `pose_rect` can differ. For a PNG
+   point (u,v), use `bounds.x + u * bounds.width / image_size[0]` and the
+   corresponding Y formula to place it on the canvas.
+   Compare the composite to the `scene` image without the active pose layer.
+   Decide how much room the person needs from the requested shot, the floor,
+   nearby figures, furniture and perspective. For a seated person align the
+   hips to the seat and check where the feet land. Preserve the user's bbox.
+2. Use `pose(inspect, picks=[[x,y]])` for surface anchors. For a closer look
+   pass `view` with relative `yaw`, `pitch`, a zoom multiplier and a `focus`
+   point. Keep that view when picking. Reuse the exact returned `anchor` with
+   `triangle` and `weights`. Other points are `{"bone":"hand_r"}`,
+   `{"tip":"index_03_r"}` or a fixed `{"cm":[x,y,z]}`. Send pairs of points in
+   `measure`, pairs of different bone names in `clearance`. Negative skin gaps
+   indicate possible overlap. Null means no nearby sample was found.
+3. Pass the current canvas `revision` and copy `pose_revision` into
+   `edit.revision`. Use `solve` for a temporary candidate. The primary PNG
+   comes first, then images in `review_views` order. The comparison shows the
+   original on the left. `views` accepts `angle`, `left_hand`, `right_hand`,
+   `profile` and `back`. Each trial starts at the current live pose.
+4. Inspect `feedback.goals`, `fingers`, `contacts`, `locks`, `comfort`, `screen`,
+   `search` and `frame`. Show the images as an unsaved preview. If a goal is
+   missed, adjust the target or allowed joints and solve again. For a preview
+   request stop here. To commit the reviewed result, use `prepare` with the
+   same session, layer, canvas revision and `solution_id`. Omit edits and
+   constraints. This closes the editor. Only the latest successful solution
+   for the unchanged session is available for up to 15 minutes. Verify with
+   `status(include_preview=true)` and a canvas preview. Save the canvas document
+   separately when requested.
+5. For an immediate correction inside the editor use `edit` with an edit
+   object. Set `require_contact:true` to keep a missed contact from applying.
+   `reset` restores the active rig to rest. A direct `prepare` with one edit
+   runs the solve and commits only if successful. Check `preview_only`.
+
+Example of moving a wrist while keeping one foot fixed
+
+```json
+{
+  "action": "solve",
+  "session_id": "current-session",
+  "layer_id": "current-layer",
+  "revision": 12,
+  "edit": {
+    "revision": "current-pose-revision",
+    "goals": [{
+      "point": {"bone": "hand_r"},
+      "delta_cm": [0, 2, -1],
+      "joints": ["upperarm_r", "lowerarm_r", "hand_r"]
+    }]
+  },
+  "locks": {"chains": ["foot_l"]},
+  "views": ["angle", "right_hand"]
+}
+```
+
+### Controls for matching a reference
+
+- `edit.local` sets individual XYZ rotations in degrees. `shift_cm` moves the
+  pelvis and `roll_deg` turns the forearm on side `l` or `r`. Set `goals`
+  with an attached `point` and movable ancestors in `joints`. Use `to` for
+  another point, `delta_cm` for an offset, or omit both to pin the starting
+  position. `pole_cm` steers an elbow or knee. A movable wrist allows
+  `direction` from wrist to fingertip. Default tolerance is 0.25 cm.
+- A complete `rotations` map resets omitted joints, relaxing the arms and
+  fingers. For a full PoseScript proposal use `prompt` on `solve`. The
+  RenDot form `items:[{id, edit}]` also accepts `rotations` or `pose` in
+  place of the edit. Use the layer ID for the item ID.
+- A full shoulder, elbow and wrist chain enables local hand search. For a
+  specific intent use `hands` with `hand`, `palm_normal` or `finger_direction`.
+  Limit `rotation_freedom_deg` and `elbow_freedom_deg` as needed. Use
+  `thumb_above_pinky`, `tilt_deg`, `elbow_box_px`, `avoid_mouth` or minimum
+  screen gaps only when the shot requires them. Lock unaffected `bones`,
+  `chains` or attached `points`.
+- Use `fingers` with `tip`, `curl` and `spread` from 0 to 1. Set `against`
+  to a bone name to stop at the surface. A goal between a fingertip or skin
+  anchor and a different picked triangle accepts `gap_cm` for clothing.
+  Check `contacts` with `from`, `against`, optional `whole_hand`, `parts`,
+  `gap_cm`, `tolerance_cm` and `min_area_cm2`. Skin distances and patch areas
+  are sampled estimates. Check the actual images.
+- A new layer's first solve estimates free space from transparency and local
+  detail. Check the result against the scene. Use `frame.region` with
+  `x,y,width,height` in world pixels for the space the body should occupy.
+  For close-ups allow the full body to extend beyond the bbox. Check the
+  visible crop in the primary PNG. Avoid assuming a fixed body height or
+  aspect ratio. On an existing layer omit `frame` to keep placement, or
+  use `auto_frame:true` to recalculate. Use `auto_frame:false` to keep a
+  manually placed new mannequin. Optional margins are fractions of the bbox
+  and offsets are world pixels. A distant placement may move the pose layer
+  to keep the camera facing the subject.
+- For a requested facial expression, page through `emotions` using `next_offset`.
+  Supply an exact `preset` or a custom `emotion` on `solve` or `prepare`.
+  For a face-only request send `edit` with just its revision. Inspect `draft`.
+  The expression is added to the generation prompt. The preview shows the rig.

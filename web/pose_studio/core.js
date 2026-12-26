@@ -5887,7 +5887,7 @@ export class PoseViewerCore {
         try {
             this.beginCaptureBatch(width, height);
             // Render with Fixed Camera
-            const camera = options.viewport ? this.camera : this.captureCamera;
+            const camera = options.camera ?? (options.viewport ? this.camera : this.captureCamera);
             this.renderer.render(this.scene, camera);
             if (options.targetCanvas) {
                 const target = options.targetCanvas;

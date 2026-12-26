@@ -208,3 +208,47 @@ class TestUniCanvasMcpHttpHandoff(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_pose_mcp_forwards_one_edit_and_returns_ordered_images():
+    pytest.importorskip("mcp")
+    studio = service_package("_unicanvas_pose_mcp_test")("api.unicanvas_mcp_stdio")
+    studio.Draft202012Validator.check_schema(studio.TOOLS["unicanvas_pose"].inputSchema)
+    args = {"session_id": "editor", "revision": 3, "action": "solve", "layer_id": "actor",
+            "items": [{"id": "actor", "edit": {"revision": "p1", "goals": [
+                {"point": {"tip": "index_03_r"}, "to": {"triangle": 12, "weights": [0.3, 0.4, 0.3]},
+                 "joints": ["upperarm_r", "lowerarm_r", "hand_r"], "gap_cm": 0.1}]}}],
+            "views": ["angle"], "locks": {"chains": ["foot_l"]}, "hands": [{"hand": "r", "avoid_mouth": True}]}
+    diagram = "data:image/png;base64,"
+    execute = AsyncMock(return_value={"image": diagram + "YQ==", "review_images": [diagram + "Yg=="],
+                                     "review_views": [{"view": "angle"}], "solution_id": "preview"})
+    response = asyncio.run(studio.call_tool("unicanvas_pose", args, execute))
+    assert not response.isError
+    execute.assert_awaited_once_with("pose", args)
+    assert [block.data for block in response.content[1:]] == ["YQ==", "Yg=="]
+    assert response.structuredContent == {"review_views": [{"view": "angle"}], "solution_id": "preview"}
+    assert json.loads(response.content[0].text) == response.structuredContent
+
+
+def test_pose_mcp_rejects_unversioned_edit_and_invalid_point():
+    pytest.importorskip("mcp")
+    studio = service_package("_unicanvas_pose_mcp_test")("api.unicanvas_mcp_stdio")
+    execute = AsyncMock()
+    for edit in [{"local": {"head": [0, 5, 0]}},
+                 {"revision": "p1", "goals": [{"point": {"triangle": 12}, "joints": ["hand_l"]}]}]:
+        response = asyncio.run(studio.call_tool("unicanvas_pose", {
+            "session_id": "editor", "action": "solve", "layer_id": "actor", "edit": edit,
+        }, execute))
+        assert response.isError
+    execute.assert_not_awaited()
+
+
+def test_pose_placement_uses_world_coordinates_without_resize_controls():
+    pytest.importorskip("mcp")
+    studio = service_package("_unicanvas_pose_mcp_test")("api.unicanvas_mcp_stdio")
+    validator = studio.Draft202012Validator(studio.TOOLS["unicanvas_pose"].inputSchema)
+    args = {"session_id": "editor", "action": "solve", "layer_id": "actor", "edit": {"revision": "p1"}}
+    validator.validate(dict(args, frame={"region": {"x": -100000, "y": 85000, "width": 8001, "height": 5521},
+                                         "offset_y": -5031}))
+    for frame in [{"width": 800, "height": 1200}, {"megapixels": 1}, {"allow_widen": True}]:
+        assert not validator.is_valid(dict(args, frame=frame))

@@ -38,7 +38,7 @@ def schema(kind, **keywords):
 
 
 def choice(*values):
-    return schema("string", enum=values)
+    return schema("string", enum=list(values))
 
 
 STRING = schema("string", minLength=1, maxLength=4096)
@@ -107,10 +107,78 @@ declare("export", "Save a layer or composite PNG in ComfyUI output, or export PS
 declare("enhance_layer", "Remove a layer background, match its colors to the layers below, or auto-name it with UniCanvas.",
         ("action", "layer_id"), action=choice("remove_bg", "color_match", "auto_name"), layer_id=STRING,
         prompt=STRING, method=STRING, strength=schema("number", minimum=0, maximum=10))
-declare("pose", "Open the live pose editor, generate a pose from a text prompt with PoseScript, inspect the rig, set a joint rotation or character reference, or manage pose history and edits.",
-        ("action",), action=choice("open", "inspect", "prompt", "joint", "character", "undo", "redo", "save", "cancel"),
-        layer_id=STRING, joint=STRING, rotation=schema("array", items=NUMBER, minItems=3, maxItems=3),
-        reference=IMAGE, prompt=schema("string", minLength=1, maxLength=2000))
+
+def pose_parameters():
+    def record(required=(), **fields):
+        return schema("object", properties=fields, required=list(required), additionalProperties=False)
+
+    def array(item, limit, minimum=0, **options):
+        return schema("array", items=item, minItems=minimum, maxItems=limit, **options)
+
+    def between(lo, hi):
+        return schema("number", minimum=lo, maximum=hi)
+
+    xyz = array(NUMBER, 3, 3)
+    degrees = schema("object", additionalProperties=xyz, maxProperties=128)
+    point = dict(record(bone=STRING, tip=STRING, cm=xyz, triangle=INDEX, weights=xyz),
+                 description="A bone, a distal finger tip, fixed model cm, or triangle and weights from picks.",
+                 oneOf=[{"required": [k], "maxProperties": 1} for k in ("bone", "tip", "cm")]
+                       + [{"required": ["triangle", "weights"], "maxProperties": 2}])
+    gap = between(0, 5)
+    unit = between(0, 1)
+    angle = between(0, 180)
+    goal = record(("point", "joints"), point=point, to=point, delta_cm=xyz, pole_cm=xyz, direction=xyz,
+                  tolerance_cm=between(0, 100), gap_cm=gap, joints=array(STRING, 12, 1, uniqueItems=True))
+    finger = record(("tip",), tip=STRING, curl=unit, spread=unit, against=STRING, gap_cm=gap)
+    roll = between(-360, 360)
+    edit = dict(record(("revision",), revision=STRING, local=degrees, roll_deg=record(l=roll, r=roll),
+                       shift_cm=xyz, goals=array(goal, 12), fingers=array(finger, 10), require_contact=BOOLEAN),
+                description="Use pose_revision. Local XYZ degrees are absolute. A goal without to or delta_cm pins its point. Only listed ancestors can move.")
+    hand = record(("hand",), hand=choice("l", "r"), palm_normal=xyz, palm_facing=between(-1, 1),
+                  finger_direction=xyz, thumb_above_pinky=BOOLEAN, tilt_deg=between(-180, 180),
+                  rotation_freedom_deg=angle, elbow_freedom_deg=angle, orientation_tolerance_deg=angle,
+                  comfort_weight=unit, avoid_mouth=BOOLEAN, elbow_box_px=array(NUMBER, 4, 4),
+                  min_finger_gap_px=between(0, 16384), min_elbow_clearance_px=NUMBER,
+                  min_forearm_ratio=between(0, 16384), max_hand_scale=between(0, 16384))
+    parts = choice("palm", "thumb", "index", "middle", "ring", "pinky", "knuckle", "back_of_hand")
+    contact = record(("from", "against"), against=STRING, gap_cm=gap, tolerance_cm=gap, whole_hand=BOOLEAN,
+                     min_area_cm2=schema("number", exclusiveMinimum=0), parts=array(parts, 8, 1), **{"from": STRING})
+    coordinate = schema("number")
+    positive = schema("number", exclusiveMinimum=0)
+    region = dict(record(("x", "y", "width", "height"), x=coordinate, y=coordinate, width=positive, height=positive),
+                  description="Space for the posed body in canvas world coordinates. May extend beyond the bbox for a cropped shot.")
+    frame = dict(record(auto_frame=BOOLEAN, region=region, margin_left=unit, margin_top=unit,
+                        margin_right=unit, margin_bottom=unit, offset_x=coordinate, offset_y=coordinate, zoom=positive),
+                 description="Place the mannequin within the current composition. New layers use visible scene content by default. "
+                             "Use auto_frame=false to keep placement. Margins are bbox fractions and offsets are canvas pixels.")
+    prompt = schema("string", minLength=1, maxLength=2000)
+    item = record(("id",), id=STRING, edit=edit, rotations=degrees, pose=prompt, preset=STRING, emotion=STRING)
+    return dict(
+        action=choice("list", "open", "context", "inspect", "measure", "solve", "emotions", "prepare", "status",
+                      "edit", "reset", "prompt", "joint", "character", "undo", "redo", "save", "cancel"),
+        layer_id=STRING, id=STRING, version=STRING, offset=INDEX, joint=STRING, rotation=xyz, reference=IMAGE,
+        prompt=prompt, geometry=BOOLEAN, include_preview=BOOLEAN, edit=edit, rotations=degrees,
+        preset=STRING, emotion=STRING,
+        items=array(item, 1, 1), solution_id=STRING, compare=BOOLEAN,
+        views=array(choice("angle", "left_hand", "right_hand", "profile", "back"), 5, uniqueItems=True),
+        view=record(yaw=roll, pitch=between(-89, 89), zoom=positive, focus=point),
+        frame=frame, hands=array(hand, 2), contacts=array(contact, 8),
+        locks=record(bones=array(STRING, 64), chains=array(choice("hand_l", "hand_r", "foot_l", "foot_r"), 64),
+                     points=array(point, 64)),
+        picks=array(array(NUMBER, 2, 2), 12), measure=array(array(point, 2, 2), 24),
+        clearance=array(array(STRING, 2, 2), 12),
+    )
+
+
+declare("pose", "Pose Studio on one pose layer. Open, bind a character reference, then context with geometry=true "
+        "for the current bbox with and without the mannequin, joints and pose_revision. Decide scale and placement from "
+        "perspective, people and objects in the scene. Use frame.region for the intended body extent. Never resize the bbox. "
+        "Inspect picks in PNG pixels or measure skin in model cm. "
+        "Solve a temporary edit (or items=[{id:layer_id,edit}]) with IK, fingers, hands, contacts, locks and framing. "
+        "Use emotions for a facial preset or pass a custom emotion for generation. Review feedback and images. "
+        "Prepare with only solution_id and the same layer to save exactly that preview. "
+        "Use edit for live changes, prompt for PoseScript, joint for XYZ degrees, save/cancel to exit. No image generation.",
+        ("action",), **pose_parameters())
 declare("generation", "Start the native Generate operation, report progress, stop it, or select/accept/discard a staged result. Accept clears the other candidates. Set use_uploaded_references on start to use Edit uploads in place of linked VNCSS Config reference inputs for this run.",
         ("action",), action=choice("start", "status", "stop", "select", "accept", "discard", "visibility"),
         staging_id=STRING, job_id=STRING, use_uploaded_references=BOOLEAN)
@@ -215,9 +283,10 @@ async def call_tool(name, arguments, execute_tool):
         if isinstance(result, CallToolResult):
             return result
         image = result.pop("image", None)
+        reviews = result.pop("review_images", []) if name == "unicanvas_pose" else []
         content = [TextContent(type="text", text=json.dumps(result, ensure_ascii=False))]
-        if image:
-            mime, encoded = image.split(";base64,", 1)
+        for frame in ([image] if image else []) + reviews:
+            mime, encoded = frame.split(";base64,", 1)
             content.append(ImageContent(type="image", mimeType=mime.removeprefix("data:"), data=encoded))
         return CallToolResult(content=content, structuredContent=result)
     except Exception as error:
