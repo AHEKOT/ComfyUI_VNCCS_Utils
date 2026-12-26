@@ -1,0 +1,12 @@
+{
+  "type": "object",
+  "required": ["tip"],
+  "additionalProperties": false,
+  "properties": {
+    "tip": { "type": "string", "minLength": 1, "maxLength": 4096 },
+    "curl": { "type": "number", "minimum": 0, "maximum": 1 },
+    "spread": { "type": "number", "minimum": 0, "maximum": 1 },
+    "against": { "type": "string", "minLength": 1, "maxLength": 4096 },
+    "gap_cm": { "type": "number", "minimum": 0, "maximum": 5 }
+  }
+}

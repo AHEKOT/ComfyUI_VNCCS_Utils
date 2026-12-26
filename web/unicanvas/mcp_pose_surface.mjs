@@ -46,7 +46,10 @@ export class PoseSurface {
     this.byName = new Map(this.bones.map(b => [b.name, b]));
     this.rest = viewer.shapedBoneRestPositions;
     original.forEach((b, i) => (b.parent.isBone ? this.bone(b.parent.name) : this.mesh).add(this.bones[i]));
-    this.mesh.bind(new Skeleton(this.bones, source.skeleton.boneInverses), source.bindMatrix);
+    // Keep the source skinning space. refresh() updates the inverse for the private mesh.
+    this.mesh.skeleton = new Skeleton(this.bones, source.skeleton.boneInverses);
+    this.mesh.bindMode = source.bindMode;
+    this.mesh.bindMatrix.copy(source.bindMatrix);
     this.refresh();
     const { position, skinIndex, skinWeight } = source.geometry.attributes;
     this.indices = source.geometry.index.array;

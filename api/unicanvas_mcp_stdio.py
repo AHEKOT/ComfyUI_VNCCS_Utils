@@ -129,7 +129,7 @@ def pose_parameters():
     angle = between(0, 180)
     goal = record(("point", "joints"), point=point, to=point, delta_cm=xyz, pole_cm=xyz, direction=xyz,
                   tolerance_cm=between(0, 100), gap_cm=gap, joints=array(STRING, 12, 1, uniqueItems=True))
-    finger = record(("tip",), tip=STRING, curl=unit, spread=unit, against=STRING, gap_cm=gap)
+    finger = json.loads(Path(__file__).with_name("unicanvas_pose_finger.schema.json").read_text(encoding="utf-8"))
     roll = between(-360, 360)
     edit = dict(record(("revision",), revision=STRING, local=degrees, roll_deg=record(l=roll, r=roll),
                        shift_cm=xyz, goals=array(goal, 12), fingers=array(finger, 10), require_contact=BOOLEAN),
